@@ -1,5 +1,9 @@
 use std::{
-    collections::HashSet, ffi::OsStr, fs::{self, File, OpenOptions}, io::{self, BufReader, Write}, path::{Path, PathBuf}
+    collections::HashSet,
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Write},
+    path::{Path, PathBuf},
 };
 use xml::{reader::XmlEvent, EventReader};
 
@@ -96,17 +100,20 @@ fn walk(path: &Path, excluded: &HashSet<&str>) -> io::Result<u64> {
 }
 
 fn should_exclude(name: &OsStr, excluded: &HashSet<&str>) -> bool {
-    name.to_str()
-        .map(|s| excluded.contains(s))
-        .unwrap_or(false)
+    name.to_str().map(|s| excluded.contains(s)).unwrap_or(false)
 }
 
 pub fn get_file_containing_folder(file_path: &str) -> Option<String> {
     std::path::Path::new(file_path)
         .parent()
         .and_then(|parent| parent.to_str())
-        .map(|s| if s.is_empty() { ".".to_string() } 
-                        else { s.to_string() })
+        .map(|s| {
+            if s.is_empty() {
+                ".".to_string()
+            } else {
+                s.to_string()
+            }
+        })
 }
 
 pub fn get_files_in_folder(folder_path: &str, extension_str: &str) -> Vec<String> {
@@ -315,4 +322,121 @@ pub fn delete_file_option(file_name_option: Option<&String>) -> std::io::Result<
         }
     }
     Ok(())
+}
+
+use std::str::FromStr;
+
+use crate::string::enum_from_normalized_lookup;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FileExtension {
+    Txt,
+    Md,
+    Mermaid,
+    Json,
+    Xml,
+    Csv,
+    Yaml,
+    Toml,
+    Ini,
+    Html,
+    Css,
+    Js,
+    Ts,
+    Rs,
+    Py,
+    Java,
+    C,
+    Cpp,
+    H,
+    Hpp,
+    Go,
+    Php,
+    Sh,
+    Bat,
+    Ps1,
+    Sql,
+    Proto,
+    Log,
+    Pdf,
+    Zip,
+    Tar,
+    Gz,
+    SevenZ,
+    Rar,
+    Png,
+    Jpg,
+    Gif,
+    Webp,
+    Svg,
+    Mp3,
+    Wav,
+    Mp4,
+    Mov,
+    Avi,
+}
+
+impl FileExtension {
+    /// Parses a file extension from a string.
+    ///
+    /// Accepts values with or without a leading dot and ignores case.
+    /// Examples: "rs", ".RS", "jpeg", "yml".
+    pub fn from_str_value(input: &str) -> Option<Self> {
+        enum_from_normalized_lookup(input.trim_start_matches('.'), |key| match key {
+            "txt" => Some(Self::Txt),
+            "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" | "mdtxt" | "rmd" | "qmd"
+            | "mdx" => Some(Self::Md),
+            "mmd" | "mermaid" => Some(Self::Mermaid),
+            "json" => Some(Self::Json),
+            "xml" => Some(Self::Xml),
+            "csv" => Some(Self::Csv),
+            "yaml" | "yml" => Some(Self::Yaml),
+            "toml" => Some(Self::Toml),
+            "ini" => Some(Self::Ini),
+            "html" | "htm" => Some(Self::Html),
+            "css" => Some(Self::Css),
+            "js" | "mjs" | "cjs" => Some(Self::Js),
+            "ts" | "mts" | "cts" => Some(Self::Ts),
+            "rs" => Some(Self::Rs),
+            "py" => Some(Self::Py),
+            "java" => Some(Self::Java),
+            "c" => Some(Self::C),
+            "cpp" | "cc" | "cxx" => Some(Self::Cpp),
+            "h" => Some(Self::H),
+            "hpp" | "hh" | "hxx" => Some(Self::Hpp),
+            "go" => Some(Self::Go),
+            "php" => Some(Self::Php),
+            "sh" | "bash" => Some(Self::Sh),
+            "bat" | "cmd" => Some(Self::Bat),
+            "ps1" => Some(Self::Ps1),
+            "sql" => Some(Self::Sql),
+            "proto" => Some(Self::Proto),
+            "log" => Some(Self::Log),
+            "pdf" => Some(Self::Pdf),
+            "zip" => Some(Self::Zip),
+            "tar" => Some(Self::Tar),
+            "gz" | "gzip" => Some(Self::Gz),
+            "7z" => Some(Self::SevenZ),
+            "rar" => Some(Self::Rar),
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpg),
+            "gif" => Some(Self::Gif),
+            "webp" => Some(Self::Webp),
+            "svg" => Some(Self::Svg),
+            "mp3" => Some(Self::Mp3),
+            "wav" => Some(Self::Wav),
+            "mp4" => Some(Self::Mp4),
+            "mov" => Some(Self::Mov),
+            "avi" => Some(Self::Avi),
+            _ => None,
+        })
+    }
+}
+
+impl FromStr for FileExtension {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_str_value(s).ok_or(())
+    }
 }

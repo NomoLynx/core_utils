@@ -46,6 +46,22 @@ pub fn normalize_enum_lookup_key(s: &str) -> String {
         .collect()
 }
 
+/// Converts an input string into any enum-like value using a normalized lookup key.
+///
+/// This helper first applies [`normalize_enum_lookup_key`], then calls `lookup`
+/// with the normalized key. Return `None` from `lookup` when the key does not
+/// map to a value.
+pub fn enum_from_normalized_lookup<E>(
+    input: &str,
+    mut lookup: impl FnMut(&str) -> Option<E>,
+) -> Option<E> {
+    let key = normalize_enum_lookup_key(input);
+    if key.is_empty() {
+        return None;
+    }
+    lookup(&key)
+}
+
 /// GNU ELF version hash function used for strings like "GLIBC_2.2.5".
 pub fn vna_hash(version: &str) -> u32 {
     let mut h: u32 = 0;
