@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FileObject {
     file_name: String,
     file_extension : String,
