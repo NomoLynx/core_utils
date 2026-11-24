@@ -184,3 +184,10 @@ pub fn capitalize_first(s: &str, first_alphabetic: bool) -> String {
 pub fn capitalize_first_identifier(s: &str) -> String {
     capitalize_first(s, true)
 }
+
+/// Removes leading and trailing double quotes from a string, after trimming whitespace.
+pub fn remove_prefix_suffix_double_quote(s: &str) -> String {
+    s.trim()
+     .trim_matches('"')
+     .to_string()
+}
