@@ -440,3 +440,19 @@ impl FromStr for FileExtension {
         Self::from_str_value(s).ok_or(())
     }
 }
+
+pub fn bytes_to_megabytes(bytes: u64) -> f64 {
+    (bytes as f64) / (1024.0 * 1024.0)
+}
+
+pub fn bytes_to_kilobytes(bytes: u64) -> f64 {
+    (bytes as f64) / 1024.0
+}
+
+pub fn bytes_to_gigabytes(bytes: u64) -> f64 {
+    (bytes as f64) / (1024.0 * 1024.0 * 1024.0)
+}
+
+pub fn bytes_to_terabytes(bytes: u64) -> f64 {
+    (bytes as f64) / (1024.0 * 1024.0 * 1024.0 * 1024.0)
+}
