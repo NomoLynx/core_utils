@@ -324,6 +324,26 @@ pub fn delete_file_option(file_name_option: Option<&String>) -> std::io::Result<
     Ok(())
 }
 
+/// Returns the relative path of `file` with respect to `folder` if possible.
+/// Returns `None` if `file` is not under `folder`.
+pub fn relative_to(folder: &Path, file: &Path) -> Option<PathBuf> {
+    file.strip_prefix(folder).ok().map(Path::to_path_buf)
+}
+
+pub fn relative_to_str(folder: &str, file: &str) -> Option<String> {
+    let folder_path = Path::new(folder);
+    let file_path = Path::new(file);
+    relative_to(folder_path, file_path).map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn relative_to_str_option(folder: Option<&str>, file: &str) -> Option<String> {
+    if let Some(folder) = folder {
+        relative_to_str(folder, file)
+    } else {
+        None
+    }
+}
+
 use std::str::FromStr;
 
 use crate::string::enum_from_normalized_lookup;
