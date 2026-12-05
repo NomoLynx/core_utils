@@ -69,6 +69,7 @@ impl DateTime {
             match chars.next() {
                 Some('Y') => output.push_str(&format!("{:04}", self.year)),
                 Some('m') => output.push_str(&format!("{:02}", self.month)),
+                Some('d') |
                 Some('D') => output.push_str(&format!("{:02}", self.day)),
                 Some('H') => output.push_str(&format!("{:02}", self.hour)),
                 Some('M') => output.push_str(&format!("{:02}", self.minute)),
