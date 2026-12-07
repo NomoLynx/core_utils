@@ -179,6 +179,10 @@ pub fn get_u32_from_str(imm: &str) -> Result<u32, CoreUtilsError> {
     parse_unsigned_from_str!(imm, u32, i32)
 }
 
+pub fn get_i16_from_str(imm: &str) -> Result<i16, CoreUtilsError> {
+    parse_signed_from_str!(imm, i16)
+}
+
 pub fn get_i32_from_str(imm: &str) -> Result<i32, CoreUtilsError> {
     parse_signed_from_str!(imm, i32)
 }
