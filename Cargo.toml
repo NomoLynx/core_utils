@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ansi_term = "*"
 xml-rs = "*"
 log = "*"
 log4rs = "*"

@@ -1,4 +1,4 @@
-use ansi_term::Color;
+use crate::ansi::Color;
 
 use crate::log::init_logger;
 
@@ -60,7 +60,7 @@ pub fn error_str(data: &str) {
 
 pub fn progress_string(data: String) {
     let s = format!("Doing {data}");
-    println!("{}", Color::Purple.paint(s))
+    println!("{}", Color::Cyan.paint(s))
 }
 
 #[macro_export]
