@@ -17,6 +17,7 @@ pub mod egraph;
 pub mod indexed_store;
 pub mod datetime;
 pub mod random;
+pub mod ansi;
 
 pub mod traits {
     pub mod generate_code;
