@@ -7,3 +7,22 @@ It centralizes common abstractions, intermediate representations, binary format 
 ## EGraph
 
 A small e-graph helper module for equality-based rewriting and optimization experiments.
+
+## Build diagnostics
+
+`diagnostics` provides a versioned event envelope, build-local source identities,
+UTF-8 source spans, a `BuildContext`, and fallible JSONL/summary exporters.
+Domain-specific errors and payloads stay in their producer crate.
+
+`BuildContext::scope` temporarily routes the synchronous `debug` helpers into
+that build, without installing a logger. Nested scopes restore their parent;
+other threads need their own explicit scope. Outside a scope the existing
+logger and console behavior are unchanged. Error-helper messages are retained
+as context for a single producer diagnostic; otherwise `finish` preserves them
+as messages. `in_phase` records pass outcome and elapsed time.
+
+Export defaults omit source contents, source paths, raw error-helper context,
+and debug text. Explicit options can include paths/source text for local use.
+Messages and domain payloads can still contain symbol names and literals:
+exports are not a general secret scrubber and must be reviewed before sharing.
+No exporter uploads data or treats a successful write as target acceptance.

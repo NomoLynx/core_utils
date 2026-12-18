@@ -6,6 +6,9 @@ pub static mut SHOW_DEBUG: bool = true;
 
 #[track_caller]
 pub fn debug_string(data: String) {
+    if crate::diagnostics::capture_message(crate::diagnostics::Severity::Debug, &data, std::panic::Location::caller()) {
+        return;
+    }
     unsafe {
         if SHOW_DEBUG {
             let _ = init_logger();
@@ -25,6 +28,9 @@ pub fn debug_str(data: &str) {
 
 #[track_caller]
 pub fn warn_string(data: String) {
+    if crate::diagnostics::capture_message(crate::diagnostics::Severity::Warning, &data, std::panic::Location::caller()) {
+        return;
+    }
     let _= init_logger();
     let location = std::panic::Location::caller();
     let file = location.file();
@@ -38,13 +44,20 @@ pub fn output_str(data: &str) {
     output_string(data.to_string())
 }
 
+#[track_caller]
 pub fn output_string(data: String) {
+    if crate::diagnostics::capture_message(crate::diagnostics::Severity::Info, &data, std::panic::Location::caller()) {
+        return;
+    }
     let s = format!("Info: {}", data);
     println!("{}", Color::Green.paint(s))
 }
 
 #[track_caller]
 pub fn error_string(data: String) {
+    if crate::diagnostics::capture_message(crate::diagnostics::Severity::Error, &data, std::panic::Location::caller()) {
+        return;
+    }
     let _ = init_logger();
     let location = std::panic::Location::caller();
     let file = location.file();
@@ -58,7 +71,11 @@ pub fn error_str(data: &str) {
     error_string(data.to_string())
 }
 
+#[track_caller]
 pub fn progress_string(data: String) {
+    if crate::diagnostics::capture_message(crate::diagnostics::Severity::Info, &format!("Doing {data}"), std::panic::Location::caller()) {
+        return;
+    }
     let s = format!("Doing {data}");
     println!("{}", Color::Cyan.paint(s))
 }
