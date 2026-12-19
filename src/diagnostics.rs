@@ -1,6 +1,14 @@
 //! Build-scoped events. The scoped dispatcher bridges synchronous legacy log helpers;
 //! it never installs or reconfigures a process-wide logger.
 
+pub mod compiler_reporting;
+pub use compiler_reporting::{
+    current_reporter, run_stage, CompilationMetadata, CompilationSession, CompilationSummary,
+    CompilerEvent, Diagnostic, DiagnosticCategory, EventContext, EventRecord, ImplementationSite,
+    MetricValue, Metrics, Outcome, Reporter, ReporterGuard, ReportingError, ReportingOptions,
+    SourceLocation,
+};
+
 use serde::{Deserialize, Serialize};
 pub use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -525,7 +533,15 @@ fn message_event(message: Message) -> Event {
 }
 
 pub(crate) fn capture_message(severity: Severity, message: &str, location: &std::panic::Location<'_>) -> bool {
-    let Some(active) = current() else { return false };
+    let Some(active) = current() else {
+        let severity = match severity {
+            Severity::Debug => compiler_reporting::Severity::Debug,
+            Severity::Info => compiler_reporting::Severity::Note,
+            Severity::Warning => compiler_reporting::Severity::Warning,
+            Severity::Error => compiler_reporting::Severity::Error,
+        };
+        return compiler_reporting::report_legacy(severity, message, location);
+    };
     if severity == Severity::Debug && !active.context.trace {
         return true;
     }
