@@ -26,3 +26,10 @@ and debug text. Explicit options can include paths/source text for local use.
 Messages and domain payloads can still contain symbol names and literals:
 exports are not a general secret scrubber and must be reviewed before sharing.
 No exporter uploads data or treats a successful write as target acceptance.
+
+The shipped `CompilationSession` / `Reporter` compiler API remains available
+under `diagnostics::compiler_reporting`, with its distinct existing
+`events.jsonl` and `summary.json` schemas. Its non-conflicting entry points
+are also re-exported from `diagnostics`. A `BuildContext` scope receives debug
+helpers when active; otherwise the entered compiler `Reporter` receives them.
+This preserves both report formats without writing a debug message to both.
