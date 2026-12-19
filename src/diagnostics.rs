@@ -1,639 +1,552 @@
+//! Build-scoped events. The scoped dispatcher bridges synchronous legacy log helpers;
+//! it never installs or reconfigures a process-wide logger.
+
+use serde::{Deserialize, Serialize};
+pub use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
-use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-
 pub const SCHEMA_VERSION: u32 = 1;
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
 
-thread_local! {
-    // Legacy logging APIs have no context parameter. An explicitly entered reporter
-    // bridges those calls without installing a process-wide logger or crossing threads.
-    static ACTIVE: RefCell<Option<Reporter>> = const { RefCell::new(None) };
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Debug,
+    Info,
+    Warning,
+    Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceLocation {
-    pub file: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    BuildStarted,
+    BuildFinished,
+    PassStarted,
+    PassFinished,
+    Message,
+    Diagnostic,
+    Transformation,
+    Layout,
+    Artifact,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcePosition {
+    pub offset: usize,
     pub line: usize,
     pub column: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationSite {
+pub struct SourceSpan {
+    pub source_id: u64,
+    pub start: SourcePosition,
+    pub end: SourcePosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplementationLocation {
     pub file: String,
     pub line: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Error,
-    Warning,
-    Note,
-    Debug,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticCategory {
-    Input,
-    Unsupported,
-    Io,
-    CodeGeneration,
-    Internal,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Diagnostic {
-    pub code: String,
-    pub severity: Severity,
-    pub category: DiagnosticCategory,
-    pub message: String,
-    pub stage: Option<String>,
-    pub source: Option<SourceLocation>,
-    pub implementation_site: Option<ImplementationSite>,
-    pub causes: Vec<String>,
-    pub notes: Vec<String>,
-}
-
-impl Diagnostic {
-    pub fn error(
-        code: impl Into<String>,
-        category: DiagnosticCategory,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            severity: Severity::Error,
-            category,
-            message: message.into(),
-            stage: None,
-            source: None,
-            implementation_site: None,
-            causes: Vec::new(),
-            notes: Vec::new(),
-        }
-    }
-}
-
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(source) = &self.source {
-            write!(f, "{}:{}:{}: ", source.file, source.line, source.column)?;
-        }
-        write!(f, "{}: {}", self.code, self.message)?;
-        for cause in &self.causes {
-            write!(f, "\n  caused by: {cause}")?;
-        }
-        for note in &self.notes {
-            write!(f, "\n  note: {note}")?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompilationMetadata {
-    pub compiler: String,
-    pub compiler_version: String,
-    pub compiler_revision: Option<String>,
-    pub backend: String,
-    pub target: String,
-    pub input: String,
-    pub job_id: Option<String>,
-    pub attempt_id: Option<String>,
-    pub options: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventContext {
-    pub stage: Option<String>,
-    pub function: Option<String>,
-    pub node_id: Option<usize>,
-    pub source: Option<SourceLocation>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum MetricValue {
-    Count(usize),
-    Flag(bool),
-    Text(String),
-    Unavailable,
-}
-
-pub type Metrics = BTreeMap<String, MetricValue>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    Succeeded,
-    Failed,
-    Crashed,
-    Aborted,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CompilerEvent {
-    CompilationStarted {
-        metadata: CompilationMetadata,
-    },
-    CompilationFinished {
-        outcome: Outcome,
-    },
-    StageStarted,
-    StageFinished {
-        outcome: Outcome,
-        duration_ms: f64,
-    },
-    Diagnostic {
-        diagnostic: Diagnostic,
-    },
-    Message {
-        severity: Severity,
-        message: String,
-        implementation_site: Option<ImplementationSite>,
-    },
-    Optimization {
-        name: String,
-        algorithm: Option<String>,
-        decision: String,
-        reason: Option<String>,
-        metrics: Metrics,
-    },
-    Artifact {
-        role: String,
-        path: PathBuf,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EventRecord {
-    pub schema_version: u32,
-    pub compilation_id: String,
-    pub sequence: u64,
-    pub elapsed_ms: f64,
-    pub context: EventContext,
-    pub event: CompilerEvent,
+    pub column: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompilationSummary {
+pub struct Source {
+    pub id: u64,
+    pub name: String,
+    pub generated_from: Option<SourceSpan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub severity: Severity,
+    pub message: String,
+    pub implementation: ImplementationLocation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
     pub schema_version: u32,
-    pub compilation_id: String,
-    pub outcome: Outcome,
-    pub metadata: CompilationMetadata,
-    pub event_count: u64,
-    pub errors: usize,
-    pub warnings: usize,
-    pub elapsed_ms: f64,
-    pub report_directory: Option<PathBuf>,
-    pub reporting_errors: Vec<String>,
+    pub build_id: String,
+    pub sequence: u64,
+    pub parent: Option<u64>,
+    pub component: String,
+    pub phase: String,
+    pub kind: EventKind,
+    pub severity: Option<Severity>,
+    pub code: Option<String>,
+    pub message: String,
+    pub source: Option<SourceSpan>,
+    pub implementation: Option<ImplementationLocation>,
+    pub details: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<Message>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ReportingOptions {
-    pub directory: Option<PathBuf>,
-    pub trace: bool,
-    pub console: bool,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportingFailure {
+    pub operation: String,
+    pub message: String,
 }
 
-impl Default for ReportingOptions {
-    fn default() -> Self {
-        Self {
-            directory: None,
-            trace: false,
-            console: true,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildReport {
+    pub schema_version: u32,
+    pub build_id: String,
+    pub succeeded: bool,
+    pub sources: Vec<Source>,
+    pub events: Vec<Event>,
+    pub reporting_failures: Vec<ReportingFailure>,
+    #[serde(skip)]
+    redactions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExportOptions {
+    pub include_paths: bool,
+    pub include_source_text: bool,
+}
+
+pub trait EventSink {
+    fn emit(&mut self, event: &Event) -> io::Result<()>;
+    fn flush(&mut self) -> io::Result<()>;
+}
+
+pub struct JsonlSink<W> {
+    writer: W,
+}
+
+impl<W: Write> JsonlSink<W> {
+    pub fn new(writer: W) -> Self {
+        Self { writer }
+    }
+}
+
+impl<W: Write> EventSink for JsonlSink<W> {
+    fn emit(&mut self, event: &Event) -> io::Result<()> {
+        serde_json::to_writer(&mut self.writer, event)?;
+        self.writer.write_all(b"\n")
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+impl BuildReport {
+    pub fn write_events(&self, sink: &mut impl EventSink, options: ExportOptions) -> io::Result<()> {
+        for event in &self.export(options).events {
+            sink.emit(event)?;
         }
+        sink.flush()
     }
+
+    pub fn write_summary(&self, mut writer: impl Write, options: ExportOptions) -> io::Result<()> {
+        let mut report = self.export(options);
+        report.events.clear();
+        serde_json::to_writer_pretty(&mut writer, &report)?;
+        writer.write_all(b"\n")?;
+        writer.flush()
+    }
+
+    pub fn export(&self, options: ExportOptions) -> Self {
+        let mut report = self.clone();
+        if !options.include_source_text {
+            for source in &mut report.sources {
+                source.content = None;
+            }
+            // Legacy helpers can log complete parser inputs. They are local context,
+            // not safe source-free export material.
+            for event in &mut report.events {
+                event.context.clear();
+                omit_source_text(&mut event.details);
+                if event.kind == EventKind::Message && event.severity == Some(Severity::Debug) {
+                    event.message = "[debug text omitted]".to_string();
+                }
+            }
+        }
+        if !options.include_paths {
+            let mut names: Vec<_> = report
+                .sources
+                .iter()
+                .map(|source| (source.name.clone(), format!("source:{}", source.id)))
+                .collect();
+            names.extend(report.redactions.iter().map(|path| (path.clone(), "[path omitted]".to_string())));
+            names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+            let redact = |text: &str| {
+                let mut text = text.to_string();
+                for (name, replacement) in &names {
+                    if !name.is_empty() {
+                        text = text.replace(name, replacement);
+                        text = text.replace(&name.replace('\\', "/"), replacement);
+                        text = text.replace(&name.replace('/', "\\"), replacement);
+                    }
+                }
+                text
+            };
+            for source in &mut report.sources {
+                source.name = format!("source:{}", source.id);
+            }
+            for event in &mut report.events {
+                event.message = redact(&event.message);
+                if let Some(location) = &mut event.implementation {
+                    location.file = file_name(&location.file).to_string();
+                }
+                redact_value(&mut event.details, &redact);
+                for message in &mut event.context {
+                    message.message = redact(&message.message);
+                    message.implementation.file = file_name(&message.implementation.file).to_string();
+                }
+            }
+            for failure in &mut report.reporting_failures {
+                failure.message = redact(&failure.message);
+            }
+        }
+        report
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn redact_value(value: &mut Value, redact: &impl Fn(&str) -> String) {
+    match value {
+        Value::String(text) => *text = redact(text),
+        Value::Array(values) => {
+            for value in values {
+                redact_value(value, redact);
+            }
+        }
+        Value::Object(values) => {
+            for (key, value) in values.iter_mut() {
+                if key == "path" || key.ends_with("_path") {
+                    *value = Value::String("[path omitted]".to_string());
+                } else {
+                    redact_value(value, redact);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn omit_source_text(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(omit_source_text),
+        Value::Object(values) => {
+            values.retain(|key, _| key != "source_text" && key != "source_excerpt" && !key.ends_with("_source_text"));
+            values.values_mut().for_each(omit_source_text);
+        }
+        _ => {}
+    }
+}
+
+#[derive(Debug)]
+struct SourceText {
+    source: Source,
+    text: String,
+    line_starts: Vec<usize>,
+}
+
+#[derive(Debug)]
+struct State {
+    report: BuildReport,
+    sources: Vec<SourceText>,
+    pending_messages: Vec<Message>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ReportingError(pub String);
-
-impl fmt::Display for ReportingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ReportingError {}
-
-struct State {
-    writer: Option<Box<dyn Write + Send>>,
-    sequence: u64,
-    errors: usize,
-    warnings: usize,
-    reporting_errors: Vec<String>,
-    legacy_errors: Vec<String>,
-    finished: bool,
-}
-
-struct Shared {
-    id: String,
-    metadata: CompilationMetadata,
-    options: ReportingOptions,
-    directory: Option<PathBuf>,
-    started: Instant,
-    state: Mutex<State>,
+pub struct BuildContext {
+    state: Arc<Mutex<State>>,
+    trace: bool,
 }
 
 #[derive(Clone)]
-pub struct Reporter {
-    shared: Arc<Shared>,
-    context: EventContext,
+struct Active {
+    context: BuildContext,
+    component: String,
+    phase: String,
+    parent: Option<u64>,
 }
 
-impl fmt::Debug for Reporter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reporter")
-            .field("compilation_id", &self.shared.id)
-            .field("context", &self.context)
-            .finish()
-    }
+thread_local! {
+    static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
 }
 
-pub struct CompilationSession {
-    reporter: Reporter,
-}
+struct ScopeGuard;
 
-impl CompilationSession {
-    pub fn new(
-        metadata: CompilationMetadata,
-        options: ReportingOptions,
-    ) -> Result<Self, ReportingError> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| ReportingError(format!("Cannot timestamp compilation: {error}")))?;
-        let id = format!(
-            "{}-{}-{}",
-            timestamp.as_nanos(),
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let directory = match &options.directory {
-            Some(root) => {
-                let root = if root.is_absolute() {
-                    root.clone()
-                } else {
-                    std::env::current_dir()
-                        .map_err(|error| ReportingError(format!("Cannot resolve diagnostics directory: {error}")))?
-                        .join(root)
-                };
-                Some(root.join(&id))
-            }
-            None => None,
-        };
-        let writer = if let Some(directory) = &directory {
-            fs::create_dir_all(directory).map_err(|error| {
-                ReportingError(format!("Cannot create report '{}': {error}", directory.display()))
-            })?;
-            let path = directory.join("events.jsonl");
-            let file = File::options().write(true).create_new(true).open(&path).map_err(|error| {
-                ReportingError(format!("Cannot create event stream '{}': {error}", path.display()))
-            })?;
-            Some(Box::new(BufWriter::new(file)) as Box<dyn Write + Send>)
-        } else {
-            None
-        };
-        let reporter = Reporter {
-            shared: Arc::new(Shared {
-                id,
-                metadata: metadata.clone(),
-                options,
-                directory,
-                started: Instant::now(),
-                state: Mutex::new(State {
-                    writer,
-                    sequence: 0,
-                    errors: 0,
-                    warnings: 0,
-                    reporting_errors: Vec::new(),
-                    legacy_errors: Vec::new(),
-                    finished: false,
-                }),
-            }),
-            context: EventContext::default(),
-        };
-        reporter.emit(CompilerEvent::CompilationStarted { metadata });
-        reporter.check()?;
-        Ok(Self { reporter })
-    }
-
-    pub fn reporter(&self) -> Reporter {
-        self.reporter.clone()
-    }
-
-    pub fn finish(&self, outcome: Outcome) -> Result<CompilationSummary, ReportingError> {
-        let shared = &self.reporter.shared;
-        {
-            let mut state = shared.state.lock().expect("compilation reporter mutex poisoned");
-            if state.finished {
-                return Err(ReportingError("Compilation report was already finalized".to_string()));
-            }
-            if shared.options.console && state.errors == 0 {
-                for message in std::mem::take(&mut state.legacy_errors) {
-                    if let Err(error) = writeln!(io::stderr().lock(), "Error: {message}") {
-                        state.reporting_errors.push(format!("Cannot write diagnostic: {error}"));
-                    }
-                }
-            }
-        }
-        let outcome = {
-            let state = shared.state.lock().expect("compilation reporter mutex poisoned");
-            if state.reporting_errors.is_empty() { outcome } else { Outcome::Failed }
-        };
-        self.reporter.emit(CompilerEvent::CompilationFinished { outcome });
-        let mut state = shared.state.lock().expect("compilation reporter mutex poisoned");
-        if let Some(mut writer) = state.writer.take() {
-            if let Err(error) = writer.flush() {
-                state.reporting_errors.push(format!("Cannot flush event stream: {error}"));
-            }
-        }
-        state.finished = true;
-        let mut summary = CompilationSummary {
-            schema_version: SCHEMA_VERSION,
-            compilation_id: shared.id.clone(),
-            outcome: if state.reporting_errors.is_empty() { outcome } else { Outcome::Failed },
-            metadata: shared.metadata.clone(),
-            event_count: state.sequence,
-            errors: state.errors,
-            warnings: state.warnings,
-            elapsed_ms: shared.started.elapsed().as_secs_f64() * 1000.0,
-            report_directory: shared.directory.clone(),
-            reporting_errors: state.reporting_errors.clone(),
-        };
-        if let Some(directory) = &shared.directory {
-            let path = directory.join("summary.json");
-            let result = File::create(&path).and_then(|mut file| {
-                serde_json::to_writer_pretty(&mut file, &summary).map_err(io::Error::other)?;
-                file.write_all(b"\n")?;
-                file.flush()
-            });
-            if let Err(error) = result {
-                summary.reporting_errors.push(format!("Cannot write summary '{}': {error}", path.display()));
-            }
-        }
-        if !summary.reporting_errors.is_empty() {
-            return Err(ReportingError(summary.reporting_errors.join("\n")));
-        }
-        Ok(summary)
-    }
-}
-
-impl Drop for CompilationSession {
-    fn drop(&mut self) {
-        if !self.reporter.shared.state.lock().expect("compilation reporter mutex poisoned").finished {
-            let outcome = if std::thread::panicking() { Outcome::Crashed } else { Outcome::Aborted };
-            if let Err(error) = self.finish(outcome) {
-                eprintln!("Failed to finalize compilation report: {error}");
-            }
-        }
-    }
-}
-
-pub struct ReporterGuard {
-    previous: Option<Reporter>,
-    _thread_bound: PhantomData<Rc<()>>,
-}
-
-impl Drop for ReporterGuard {
+impl Drop for ScopeGuard {
     fn drop(&mut self) {
         ACTIVE.with(|active| {
-            *active.borrow_mut() = self.previous.take();
+            active.borrow_mut().pop();
         });
     }
 }
 
-pub fn current_reporter() -> Option<Reporter> {
-    ACTIVE.with(|active| active.borrow().clone())
-}
-
-impl Reporter {
-    pub fn enter(&self) -> ReporterGuard {
-        let previous = ACTIVE.with(|active| active.replace(Some(self.clone())));
-        ReporterGuard { previous, _thread_bound: PhantomData }
-    }
-
-    pub fn in_stage(&self, stage: impl Into<String>) -> Self {
-        let mut reporter = self.clone();
-        reporter.context.stage = Some(stage.into());
-        reporter
-    }
-
-    pub fn in_function(&self, function: impl Into<String>, node_id: Option<usize>) -> Self {
-        let mut reporter = self.clone();
-        reporter.context.function = Some(function.into());
-        reporter.context.node_id = node_id;
-        reporter
-    }
-
-    pub fn at_source(&self, source: Option<SourceLocation>) -> Self {
-        let mut reporter = self.clone();
-        reporter.context.source = source;
-        reporter
+impl BuildContext {
+    pub fn new(trace: bool) -> Self {
+        let stamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(duration) => duration.as_nanos(),
+            Err(error) => error.duration().as_nanos(),
+        };
+        let build_id = format!(
+            "{}-{stamp}-{}",
+            std::process::id(),
+            NEXT_BUILD.fetch_add(1, Ordering::Relaxed)
+        );
+        Self {
+            state: Arc::new(Mutex::new(State {
+                report: BuildReport {
+                    schema_version: SCHEMA_VERSION,
+                    build_id,
+                    succeeded: false,
+                    sources: Vec::new(),
+                    events: Vec::new(),
+                    reporting_failures: Vec::new(),
+                    redactions: Vec::new(),
+                },
+                sources: Vec::new(),
+                pending_messages: Vec::new(),
+            })),
+            trace,
+        }
     }
 
     pub fn trace_enabled(&self) -> bool {
-        self.shared.options.trace
+        self.trace
     }
 
-    pub fn directory(&self) -> Option<&Path> {
-        self.shared.directory.as_deref()
+    pub fn same_build(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
     }
 
-    pub fn diagnostic(&self, mut diagnostic: Diagnostic) {
-        let details = std::mem::take(
-            &mut self.shared.state.lock().expect("compilation reporter mutex poisoned").legacy_errors,
-        );
-        diagnostic.notes.extend(details.into_iter().map(|message| format!("Earlier compiler error detail: {message}")));
-        let reporter = match &diagnostic.stage {
-            Some(stage) => self.in_stage(stage),
-            None => self.clone(),
+    pub fn register_source(&self, name: &str, text: &str, generated_from: Option<SourceSpan>) -> u64 {
+        let mut state = self.state.lock().expect("build report lock poisoned");
+        let id = state.sources.len() as u64 + 1;
+        state.sources.push(SourceText {
+            source: Source {
+                id,
+                name: name.to_string(),
+                generated_from,
+                content: None,
+            },
+            text: text.to_string(),
+            line_starts: std::iter::once(0).chain(text.match_indices('\n').map(|(index, _)| index + 1)).collect(),
+        });
+        id
+    }
+
+    pub fn source_span(&self, id: u64, start: usize, end: usize) -> io::Result<SourceSpan> {
+        let state = self.state.lock().expect("build report lock poisoned");
+        let source = state.sources.iter().find(|source| source.source.id == id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown source identity"))?;
+        if start > end || !source.text.is_char_boundary(start) || !source.text.is_char_boundary(end) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 source span"));
+        }
+        let position = |offset| {
+            let line = source.line_starts.partition_point(|start| *start <= offset) - 1;
+            let line_start = source.line_starts[line];
+            SourcePosition {
+                offset,
+                line: line + 1,
+                column: source.text[line_start..offset].chars().count() + 1,
+            }
         };
-        reporter.at_source(diagnostic.source.clone()).emit(CompilerEvent::Diagnostic { diagnostic });
+        Ok(SourceSpan { source_id: id, start: position(start), end: position(end) })
     }
 
-    pub fn optimization(
-        &self,
-        name: impl Into<String>,
-        algorithm: Option<String>,
-        decision: impl Into<String>,
-        reason: Option<String>,
-        metrics: Metrics,
-    ) {
-        self.emit(CompilerEvent::Optimization {
-            name: name.into(),
-            algorithm,
-            decision: decision.into(),
-            reason,
-            metrics,
+    pub fn scope<T>(&self, component: &str, phase: &str, parent: Option<u64>, f: impl FnOnce() -> T) -> T {
+        ACTIVE.with(|active| {
+            active.borrow_mut().push(Active {
+                context: self.clone(),
+                component: component.to_string(),
+                phase: phase.to_string(),
+                parent,
+            });
         });
+        let _guard = ScopeGuard;
+        f()
     }
 
-    pub fn artifact(&self, role: impl Into<String>, path: impl Into<PathBuf>) {
-        self.emit(CompilerEvent::Artifact { role: role.into(), path: path.into() });
-    }
-
-    pub fn snapshot(&self, file_name: &str, content: &str) {
-        if !self.trace_enabled() {
-            return;
-        }
-        let Some(directory) = self.directory() else { return };
-        if Path::new(file_name).file_name().and_then(|name| name.to_str()) != Some(file_name) {
-            self.reporting_failure(format!("Invalid snapshot filename '{file_name}'"));
-            return;
-        }
-        let path = directory.join(file_name);
-        match fs::write(&path, content) {
-            Ok(()) => self.artifact("debug_snapshot", path),
-            Err(error) => self.reporting_failure(format!("Cannot write snapshot '{}': {error}", path.display())),
-        }
-    }
-
-    pub fn run_stage<T, E>(&self, stage: &str, action: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        let reporter = self.in_stage(stage);
-        let _entered = reporter.enter();
-        reporter.emit(CompilerEvent::StageStarted);
-        let mut guard = StageGuard { reporter, started: Instant::now(), completed: false };
-        let result = action();
-        guard.completed = true;
-        guard.reporter.emit(CompilerEvent::StageFinished {
-            outcome: if result.is_ok() { Outcome::Succeeded } else { Outcome::Failed },
-            duration_ms: guard.started.elapsed().as_secs_f64() * 1000.0,
-        });
+    pub fn in_phase<T, E>(&self, component: &str, phase: &str, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let parent = current().filter(|active| Arc::ptr_eq(&active.context.state, &self.state)).and_then(|active| active.parent);
+        let start = self.event(component, phase, EventKind::PassStarted, parent, "pass started", Value::Null);
+        let clock = Instant::now();
+        let result = self.scope(component, phase, Some(start), f);
+        self.event(
+            component,
+            phase,
+            EventKind::PassFinished,
+            Some(start),
+            "pass finished",
+            serde_json::json!({ "succeeded": result.is_ok(), "elapsed_ns": clock.elapsed().as_nanos().to_string() }),
+        );
         result
     }
 
-    pub fn check(&self) -> Result<(), ReportingError> {
-        let state = self.shared.state.lock().expect("compilation reporter mutex poisoned");
-        if state.reporting_errors.is_empty() {
-            Ok(())
-        } else {
-            Err(ReportingError(state.reporting_errors.join("\n")))
+    pub fn event(&self, component: &str, phase: &str, kind: EventKind, parent: Option<u64>, message: &str, details: Value) -> u64 {
+        self.push(Event {
+            schema_version: SCHEMA_VERSION,
+            build_id: String::new(),
+            sequence: 0,
+            parent,
+            component: component.to_string(),
+            phase: phase.to_string(),
+            kind,
+            severity: None,
+            code: None,
+            message: message.to_string(),
+            source: None,
+            implementation: None,
+            details,
+            context: Vec::new(),
+        })
+    }
+
+    pub fn diagnostic(&self, mut event: Event) {
+        let mut state = self.state.lock().expect("build report lock poisoned");
+        event.context = std::mem::take(&mut state.pending_messages);
+        push(&mut state, event);
+    }
+
+    pub fn push(&self, event: Event) -> u64 {
+        push(&mut self.state.lock().expect("build report lock poisoned"), event)
+    }
+
+    pub fn reporting_failure(&self, operation: &str, error: &io::Error) {
+        let mut state = self.state.lock().expect("build report lock poisoned");
+        state.report.succeeded = false;
+        state.report.reporting_failures.push(ReportingFailure {
+            operation: operation.to_string(),
+            message: error.to_string(),
+        });
+        if let Some(event) = state.report.events.iter_mut().rev().find(|event| event.kind == EventKind::BuildFinished) {
+            event.details = json!({ "succeeded": false });
         }
     }
 
-    fn reporting_failure(&self, message: String) {
-        self.shared.state.lock().expect("compilation reporter mutex poisoned").reporting_errors.push(message);
+    pub fn redact_path(&self, path: &str) {
+        self.state.lock().expect("build report lock poisoned").report.redactions.push(path.to_string());
     }
 
-    fn emit(&self, event: CompilerEvent) {
-        let mut state = self.shared.state.lock().expect("compilation reporter mutex poisoned");
-        if state.finished {
-            state.reporting_errors.push("Attempted to write to a finalized compilation report".to_string());
+    pub fn finish(&self, succeeded: bool) {
+        let pending = {
+            let mut state = self.state.lock().expect("build report lock poisoned");
+            state.report.succeeded = succeeded && state.report.reporting_failures.is_empty();
+            std::mem::take(&mut state.pending_messages)
+        };
+        for message in pending {
+            self.push(message_event(message));
+        }
+        let succeeded = self.state.lock().expect("build report lock poisoned").report.succeeded;
+        self.event("build", "build", EventKind::BuildFinished, None, "build finished", serde_json::json!({ "succeeded": succeeded }));
+    }
+
+    pub fn report(&self, include_source_text: bool) -> BuildReport {
+        let state = self.state.lock().expect("build report lock poisoned");
+        let mut report = state.report.clone();
+        report.sources = state.sources.iter().map(|source| {
+            let mut result = source.source.clone();
+            if include_source_text {
+                result.content = Some(source.text.clone());
+            }
+            result
+        }).collect();
+        report
+    }
+}
+
+fn push(state: &mut State, mut event: Event) -> u64 {
+    event.build_id = state.report.build_id.clone();
+    event.sequence = state.report.events.len() as u64 + 1;
+    let id = event.sequence;
+    state.report.events.push(event);
+    id
+}
+
+fn current() -> Option<Active> {
+    ACTIVE.with(|active| active.borrow().last().cloned())
+}
+
+pub fn current_context() -> Option<BuildContext> {
+    current().map(|active| active.context)
+}
+
+pub fn current_span() -> Option<u64> {
+    current().and_then(|active| active.parent)
+}
+
+pub fn event(kind: EventKind, message: &str, details: impl FnOnce() -> Value) {
+    event_with_source(kind, message, None, details);
+}
+
+pub fn event_with_source(kind: EventKind, message: &str, source: Option<SourceSpan>, details: impl FnOnce() -> Value) {
+    if let Some(active) = current() {
+        if matches!(kind, EventKind::Transformation | EventKind::Layout) && !active.context.trace {
             return;
         }
-        let console_message = match &event {
-            CompilerEvent::Diagnostic { diagnostic } => {
-                match diagnostic.severity {
-                    Severity::Error => state.errors += 1,
-                    Severity::Warning => state.warnings += 1,
-                    _ => {}
-                }
-                Some((true, diagnostic.to_string()))
-            }
-            CompilerEvent::Message { severity: Severity::Error, message, .. } => {
-                state.legacy_errors.push(message.clone());
-                None
-            }
-            CompilerEvent::Message { severity, message, .. } => {
-                if *severity == Severity::Warning {
-                    state.warnings += 1;
-                }
-                let message = match severity {
-                    Severity::Warning => format!("warning: {message}"),
-                    Severity::Debug => format!("debug: {message}"),
-                    _ => message.clone(),
-                };
-                Some((*severity != Severity::Note, message))
-            }
-            _ => None,
-        };
-        state.sequence += 1;
-        let record = EventRecord {
-            schema_version: SCHEMA_VERSION,
-            compilation_id: self.shared.id.clone(),
-            sequence: state.sequence,
-            elapsed_ms: self.shared.started.elapsed().as_secs_f64() * 1000.0,
-            context: self.context.clone(),
-            event,
-        };
-        if let Some(writer) = &mut state.writer {
-            let result = serde_json::to_writer(&mut *writer, &record)
-                .map_err(io::Error::other)
-                .and_then(|()| writer.write_all(b"\n"))
-                .and_then(|()| writer.flush());
-            if let Err(error) = result {
-                state.reporting_errors.push(format!("Cannot write event stream: {error}"));
-                state.writer = None;
-            }
-        }
-        if self.shared.options.console {
-            if let Some((stderr, message)) = console_message {
-                let result = if stderr {
-                    writeln!(io::stderr().lock(), "{message}")
-                } else {
-                    writeln!(io::stdout().lock(), "{message}")
-                };
-                if let Err(error) = result {
-                    state.reporting_errors.push(format!("Cannot write compiler output: {error}"));
-                }
-            }
-        }
+        active.context.push(Event {
+            schema_version: SCHEMA_VERSION, build_id: String::new(), sequence: 0,
+            parent: active.parent, component: active.component, phase: active.phase,
+            kind, severity: None, code: None, message: message.to_string(), source,
+            implementation: None, details: details(), context: Vec::new(),
+        });
     }
 }
 
-struct StageGuard {
-    reporter: Reporter,
-    started: Instant,
-    completed: bool,
-}
-
-impl Drop for StageGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            self.reporter.emit(CompilerEvent::StageFinished {
-                outcome: if std::thread::panicking() { Outcome::Crashed } else { Outcome::Aborted },
-                duration_ms: self.started.elapsed().as_secs_f64() * 1000.0,
-            });
-        }
+fn message_event(message: Message) -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION,
+        build_id: String::new(),
+        sequence: 0,
+        parent: None,
+        component: "legacy".to_string(),
+        phase: "message".to_string(),
+        kind: EventKind::Message,
+        severity: Some(message.severity),
+        code: None,
+        message: message.message,
+        source: None,
+        implementation: Some(message.implementation),
+        details: Value::Null,
+        context: Vec::new(),
     }
 }
 
-pub fn run_stage<T, E>(stage: &str, action: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-    match current_reporter() {
-        Some(reporter) => reporter.run_stage(stage, action),
-        None => action(),
-    }
-}
-
-#[track_caller]
-pub(crate) fn report_legacy(severity: Severity, message: &str) -> bool {
-    let Some(reporter) = current_reporter() else { return false };
-    if severity == Severity::Debug && !reporter.trace_enabled() {
+pub(crate) fn capture_message(severity: Severity, message: &str, location: &std::panic::Location<'_>) -> bool {
+    let Some(active) = current() else { return false };
+    if severity == Severity::Debug && !active.context.trace {
         return true;
     }
-    let location = std::panic::Location::caller();
-    reporter.emit(CompilerEvent::Message {
+    let message = Message {
         severity,
         message: message.to_string(),
-        implementation_site: Some(ImplementationSite {
+        implementation: ImplementationLocation {
             file: location.file().to_string(),
             line: location.line(),
-        }),
-    });
+            column: location.column(),
+        },
+    };
+    if severity == Severity::Error {
+        active.context.state.lock().expect("build report lock poisoned").pending_messages.push(message);
+    } else {
+        let mut event = message_event(message);
+        event.component = active.component;
+        event.phase = active.phase;
+        event.parent = active.parent;
+        active.context.push(event);
+    }
     true
 }
 
@@ -641,107 +554,70 @@ pub(crate) fn report_legacy(severity: Severity, message: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn session(root: &Path, job: &str) -> CompilationSession {
-        CompilationSession::new(
-            CompilationMetadata { job_id: Some(job.to_string()), ..Default::default() },
-            ReportingOptions { directory: Some(root.to_path_buf()), console: false, trace: false },
-        ).unwrap()
-    }
-
-    fn records(directory: &Path) -> Vec<EventRecord> {
-        fs::read_to_string(directory.join("events.jsonl")).unwrap().lines()
-            .map(|line| serde_json::from_str(line).unwrap()).collect()
-    }
-
     #[test]
-    fn isolated_sessions_preserve_context_escaping_and_diagnostics_once() {
-        let root = std::env::temp_dir().join(format!("compiler-report-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
-        let a = session(&root, "a");
-        let b = session(&root, "b");
-        let ar = a.reporter();
-        let br = b.reporter();
-        std::thread::scope(|scope| {
-            for reporter in [&ar, &br] {
-                scope.spawn(move || {
-                    let _entered = reporter.enter();
-                    reporter.run_stage("parse", || {
-                        crate::debug::error_string("legacy detail\nwith \"quotes\"".to_string());
-                        reporter.diagnostic(Diagnostic::error("C-PARSE", DiagnosticCategory::Input, "expected expression"));
-                        Ok::<_, ()>(())
-                    }).unwrap();
-                });
-            }
+    fn scoped_messages_are_isolated_and_source_export_is_opt_in() {
+        let outer = BuildContext::new(false);
+        let inner = BuildContext::new(false);
+        let source = outer.register_source("C:\\private\\test.s", "secret source\n", None);
+        outer.scope("asm", "parse", None, || {
+            crate::debug::warn_string("C:\\private\\test.s warning".to_string());
+            inner.scope("asm", "parse", None, || crate::debug::output_str("inner"));
+            crate::debug::output_str("outer");
         });
-        let sa = a.finish(Outcome::Failed).unwrap();
-        let sb = b.finish(Outcome::Failed).unwrap();
-        assert_ne!(sa.compilation_id, sb.compilation_id);
-        for summary in [sa, sb] {
-            let events = records(summary.report_directory.as_ref().unwrap());
-            assert_eq!(events.iter().filter(|record| matches!(record.event, CompilerEvent::Diagnostic { .. })).count(), 1);
-            assert!(events.iter().all(|record| record.compilation_id == summary.compilation_id));
-            assert_eq!(events.iter().map(|record| record.sequence).collect::<Vec<_>>(), (1..=events.len() as u64).collect::<Vec<_>>());
-            assert_eq!(summary.errors, 1);
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn stage_failure_and_nested_scope_restore_are_reported() {
-        let root = std::env::temp_dir().join(format!("compiler-scope-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
-        let outer = session(&root, "outer");
-        let inner = session(&root, "inner");
-        let reporter = outer.reporter();
-        let _entered = reporter.enter();
-        {
-            let _nested = inner.reporter().enter();
-            assert_eq!(current_reporter().unwrap().shared.id, inner.reporter.shared.id);
-        }
-        assert_eq!(current_reporter().unwrap().shared.id, reporter.shared.id);
-        let result = run_stage("lower", || Err::<(), _>("unsupported"));
-        assert_eq!(result, Err("unsupported"));
-        let summary = outer.finish(Outcome::Failed).unwrap();
-        inner.finish(Outcome::Succeeded).unwrap();
-        assert!(records(summary.report_directory.as_ref().unwrap()).iter().any(|record| matches!(record.event, CompilerEvent::StageFinished { outcome: Outcome::Failed, .. })));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn requested_output_and_late_writer_failures_are_explicit() {
-        let root = std::env::temp_dir().join(format!("compiler-io-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
-        fs::write(&root, "not a directory").unwrap();
-        assert!(CompilationSession::new(CompilationMetadata::default(), ReportingOptions { directory: Some(root.clone()), ..Default::default() }).is_err());
-        fs::remove_file(&root).unwrap();
-        let session = session(&root, "io");
-        struct BrokenWriter;
-        impl Write for BrokenWriter {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> { Err(io::Error::other("injected write failure")) }
-            fn flush(&mut self) -> io::Result<()> { Ok(()) }
-        }
-        session.reporter.shared.state.lock().unwrap().writer = Some(Box::new(BrokenWriter));
-        session.reporter.diagnostic(Diagnostic::error("C-INPUT", DiagnosticCategory::Input, "original failure"));
-        let error = session.finish(Outcome::Failed).unwrap_err();
-        assert!(error.to_string().contains("injected write failure"));
-        let summary: CompilationSummary = serde_json::from_str(&fs::read_to_string(session.reporter.directory().unwrap().join("summary.json")).unwrap()).unwrap();
-        assert_eq!(summary.outcome, Outcome::Failed);
-        assert_eq!(summary.errors, 1);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn unwinding_preserves_partial_events_and_marks_the_session_crashed() {
-        let root = std::env::temp_dir().join(format!("compiler-unwind-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
-        let session = session(&root, "crash");
-        let directory = session.reporter.directory().unwrap().to_path_buf();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let reporter = session.reporter();
-            let _entered = reporter.enter();
-            reporter.run_stage("lower", || -> Result<(), ()> { panic!("controlled compiler unwind") }).unwrap();
+        assert!(current_context().is_none());
+        outer.event("asm", "expand", EventKind::Transformation, None, "expansion", json!({
+            "before_source_text": "private instruction text",
+            "after_opcodes": ["addi"],
         }));
-        assert!(result.is_err());
-        assert!(current_reporter().is_none());
-        let summary: CompilationSummary = serde_json::from_str(&fs::read_to_string(directory.join("summary.json")).unwrap()).unwrap();
-        assert_eq!(summary.outcome, Outcome::Crashed);
-        assert!(records(&directory).iter().any(|record| matches!(record.event, CompilerEvent::StageFinished { outcome: Outcome::Crashed, .. })));
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(inner.report(false).events.len(), 1);
+        let report = outer.report(true);
+        assert_eq!(report.events.len(), 3);
+        assert_eq!(outer.source_span(source, 0, 6).unwrap().end.column, 7);
+        let exported = serde_json::to_string(&report.export(ExportOptions::default())).unwrap();
+        assert!(!exported.contains("private"));
+        assert!(!exported.contains("secret source"));
+        assert!(!exported.contains("private instruction text"));
+        assert!(report.export(ExportOptions { include_paths: true, include_source_text: true }).sources[0].content.is_some());
+    }
+
+    #[test]
+    fn parallel_contexts_have_independent_sequence_and_build_ids() {
+        let workers: Vec<_> = (0..4).map(|_| std::thread::spawn(|| {
+            let context = BuildContext::new(false);
+            context.scope("test", "test", None, || crate::debug::output_str("one"));
+            context.finish(true);
+            context.report(false)
+        })).collect();
+        let reports: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        let ids: std::collections::HashSet<_> = reports.iter().map(|report| &report.build_id).collect();
+        assert_eq!(ids.len(), reports.len());
+        assert!(reports.iter().all(|report| report.events.iter().map(|event| event.sequence).eq(1..=2)));
+    }
+
+    #[test]
+    fn jsonl_propagates_write_and_flush_failures() {
+        struct Broken(bool);
+        impl Write for Broken {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if self.0 { Ok(data.len()) } else { Err(io::Error::other("write failed")) }
+            }
+            fn flush(&mut self) -> io::Result<()> { Err(io::Error::other("flush failed")) }
+        }
+        let context = BuildContext::new(false);
+        context.finish(true);
+        for (writer, expected) in [(Broken(false), "write failed"), (Broken(true), "flush failed")] {
+            let error = context.report(false).write_events(&mut JsonlSink::new(writer), ExportOptions::default()).unwrap_err();
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
+    #[test]
+    fn source_spans_validate_utf8_and_handle_crlf() {
+        let context = BuildContext::new(false);
+        let id = context.register_source("input", "a\r\n\u{e9}x\n", None);
+        let span = context.source_span(id, 3, 5).unwrap();
+        assert_eq!((span.start.line, span.start.column, span.end.column), (2, 1, 2));
+        assert!(context.source_span(id, 4, 5).is_err());
+        assert!(context.source_span(id, 0, 99).is_err());
     }
 }
