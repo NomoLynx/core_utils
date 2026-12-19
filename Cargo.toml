@@ -7,7 +7,6 @@ edition = "2021"
 xml-rs = "*"
 log = "*"
 log4rs = "*"
-
 rust_macro = { path = "../rust_macro" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
