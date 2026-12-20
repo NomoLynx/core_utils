@@ -2,6 +2,9 @@
 //! it never installs or reconfigures a process-wide logger.
 
 pub mod compiler_reporting;
+mod report_json;
+pub use report_json::ReportDecodeError;
+
 pub use compiler_reporting::{
     current_reporter, run_stage, CompilationMetadata, CompilationSession, CompilationSummary,
     CompilerEvent, Diagnostic, DiagnosticCategory, EventContext, EventRecord, ImplementationSite,
@@ -19,6 +22,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
+
+/// Construct an object of structured event details.
+pub fn details_object<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
+    Value::Object(entries.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

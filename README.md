@@ -33,3 +33,11 @@ under `diagnostics::compiler_reporting`, with its distinct existing
 are also re-exported from `diagnostics`. A `BuildContext` scope receives debug
 helpers when active; otherwise the entered compiler `Reporter` receives them.
 This preserves both report formats without writing a debug message to both.
+
+To read version-1 compiler output without Serde, use `EventRecord::from_json`
+for individual JSONL records and `CompilationSummary::from_json` for summaries.
+Construct structured event payloads with `details_object`. The existing
+writers and Serde API remain available while consumers migrate.
+
+The codec is built from the sibling `parser_lib/json_core` package. Check out
+`parser_lib` alongside `core_utils` and `rust_macro` for a standalone build.
