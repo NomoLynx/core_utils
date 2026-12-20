@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "compilation_id": "compilation-example",
+  "outcome": "failed",
+  "metadata": {
+    "compiler": "example",
+    "compiler_version": "1.0",
+    "compiler_revision": null,
+    "backend": "native",
+    "target": "rv64",
+    "input": "sample.c",
+    "job_id": null,
+    "attempt_id": null,
+    "options": {}
+  },
+  "event_count": 7,
+  "errors": 1,
+  "warnings": 0,
+  "elapsed_ms": 1.0,
+  "report_directory": "reports/compilation-example",
+  "reporting_errors": []
+}
