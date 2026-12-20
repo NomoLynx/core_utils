@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "build_id": "build-example",
+  "succeeded": true,
+  "sources": [
+    {
+      "id": 1,
+      "name": "source:1",
+      "generated_from": null
+    }
+  ],
+  "events": [],
+  "reporting_failures": []
+}
