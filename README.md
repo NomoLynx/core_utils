@@ -34,10 +34,11 @@ are also re-exported from `diagnostics`. A `BuildContext` scope receives debug
 helpers when active; otherwise the entered compiler `Reporter` receives them.
 This preserves both report formats without writing a debug message to both.
 
-To read version-1 compiler output without Serde, use `EventRecord::from_json`
-for individual JSONL records and `CompilationSummary::from_json` for summaries.
-Construct structured event payloads with `details_object`. The existing
-writers and Serde API remain available while consumers migrate.
+To read version-1 output, use `Event::from_json` or `EventRecord::from_json`
+for individual JSONL records and `BuildReport::from_json` or
+`CompilationSummary::from_json` for summaries. Construct structured event
+payloads with `details_object` and the shared JSON `Value`.
 
 The codec is built from the sibling `parser_lib/json_core` package. Check out
 `parser_lib` alongside `core_utils` and `rust_macro` for a standalone build.
+Diagnostics no longer use Serde directly; `log4rs` may still depend on it.
