@@ -2,10 +2,9 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
-use xml::{reader::XmlEvent, EventReader};
 
 /// Converts a file path to a file URI format.
 pub fn to_file_uri(path: &str) -> String {
@@ -204,31 +203,6 @@ pub fn read_lines_except_comment(filename: &str) -> Vec<String> {
         .map(String::from)
         .filter(|x| !x.starts_with("//"))
         .collect()
-}
-
-pub fn read_xml_string(file_path: &Path, target_node: &str) -> Option<String> {
-    let file = File::open(file_path).ok()?;
-    let reader = BufReader::new(file);
-    let parser = EventReader::new(reader);
-
-    let mut node_content = String::new();
-
-    for event in parser {
-        match event {
-            Ok(XmlEvent::StartElement { name, .. }) if name.local_name == target_node => {
-                node_content = String::new();
-            }
-            Ok(XmlEvent::Characters(content)) => {
-                node_content.push_str(&content);
-            }
-            Ok(XmlEvent::EndElement { name }) if name.local_name == target_node => {
-                return Some(node_content);
-            }
-            _ => {}
-        }
-    }
-
-    None
 }
 
 /// Determines whether the output file needs to be regenerated based on the modification times of the input and output files.
