@@ -10,8 +10,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-
 pub const SCHEMA_VERSION: u32 = 1;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -21,21 +19,20 @@ thread_local! {
     static ACTIVE: RefCell<Option<Reporter>> = const { RefCell::new(None) };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLocation {
     pub file: String,
     pub line: usize,
     pub column: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationSite {
     pub file: String,
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warning,
@@ -43,8 +40,7 @@ pub enum Severity {
     Debug,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticCategory {
     Input,
     Unsupported,
@@ -53,7 +49,7 @@ pub enum DiagnosticCategory {
     Internal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: String,
     pub severity: Severity,
@@ -102,7 +98,7 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompilationMetadata {
     pub compiler: String,
     pub compiler_version: String,
@@ -115,7 +111,7 @@ pub struct CompilationMetadata {
     pub options: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventContext {
     pub stage: Option<String>,
     pub function: Option<String>,
@@ -123,8 +119,7 @@ pub struct EventContext {
     pub source: Option<SourceLocation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetricValue {
     Count(usize),
     Flag(bool),
@@ -134,8 +129,7 @@ pub enum MetricValue {
 
 pub type Metrics = BTreeMap<String, MetricValue>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded,
     Failed,
@@ -143,8 +137,7 @@ pub enum Outcome {
     Aborted,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CompilerEvent {
     CompilationStarted {
         metadata: CompilationMetadata,
@@ -178,7 +171,7 @@ pub enum CompilerEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EventRecord {
     pub schema_version: u32,
     pub compilation_id: String,
@@ -188,7 +181,7 @@ pub struct EventRecord {
     pub event: CompilerEvent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CompilationSummary {
     pub schema_version: u32,
     pub compilation_id: String,
@@ -377,7 +370,7 @@ impl CompilationSession {
         if let Some(directory) = &shared.directory {
             let path = directory.join("summary.json");
             let result = File::create(&path).and_then(|mut file| {
-                serde_json::to_writer_pretty(&mut file, &summary).map_err(io::Error::other)?;
+                summary.write_json(&mut file)?;
                 file.write_all(b"\n")?;
                 file.flush()
             });
@@ -571,8 +564,7 @@ impl Reporter {
             event,
         };
         if let Some(writer) = &mut state.writer {
-            let result = serde_json::to_writer(&mut *writer, &record)
-                .map_err(io::Error::other)
+            let result = record.write_json(&mut *writer)
                 .and_then(|()| writer.write_all(b"\n"))
                 .and_then(|()| writer.flush());
             if let Err(error) = result {
@@ -648,7 +640,7 @@ mod tests {
 
     fn records(directory: &Path) -> Vec<EventRecord> {
         fs::read_to_string(directory.join("events.jsonl")).unwrap().lines()
-            .map(|line| serde_json::from_str(line).unwrap()).collect()
+            .map(|line| EventRecord::from_json(line).unwrap()).collect()
     }
 
     #[test]
@@ -750,7 +742,9 @@ mod tests {
         session.reporter.diagnostic(Diagnostic::error("C-INPUT", DiagnosticCategory::Input, "original failure"));
         let error = session.finish(Outcome::Failed).unwrap_err();
         assert!(error.to_string().contains("injected write failure"));
-        let summary: CompilationSummary = serde_json::from_str(&fs::read_to_string(session.reporter.directory().unwrap().join("summary.json")).unwrap()).unwrap();
+        let summary = CompilationSummary::from_json(
+            &fs::read_to_string(session.reporter.directory().unwrap().join("summary.json")).unwrap(),
+        ).unwrap();
         assert_eq!(summary.outcome, Outcome::Failed);
         assert_eq!(summary.errors, 1);
         fs::remove_dir_all(root).unwrap();
@@ -768,7 +762,9 @@ mod tests {
         }));
         assert!(result.is_err());
         assert!(current_reporter().is_none());
-        let summary: CompilationSummary = serde_json::from_str(&fs::read_to_string(directory.join("summary.json")).unwrap()).unwrap();
+        let summary = CompilationSummary::from_json(
+            &fs::read_to_string(directory.join("summary.json")).unwrap(),
+        ).unwrap();
         assert_eq!(summary.outcome, Outcome::Crashed);
         assert!(records(&directory).iter().any(|record| matches!(record.event, CompilerEvent::StageFinished { outcome: Outcome::Crashed, .. })));
         fs::remove_dir_all(root).unwrap();
