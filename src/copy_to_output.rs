@@ -146,18 +146,21 @@ fn output_directory(
 ) -> io::Result<PathBuf> {
     if let Some(out_dir) = out_dir {
         // Cargo uses <target>/<optional triple>/<profile>/build/<package>/out.
-        let build_dir = out_dir.parent().and_then(Path::parent);
-        if out_dir.file_name() != Some(std::ffi::OsStr::new("out"))
-            || build_dir.and_then(Path::file_name) != Some(std::ffi::OsStr::new("build"))
-        {
+        if out_dir.file_name() != Some(std::ffi::OsStr::new("out")) {
             return Err(invalid_input(
                 "OUT_DIR does not have Cargo's build directory layout",
             ));
         }
-        return build_dir
-            .and_then(Path::parent)
+        let profile_dir = out_dir
+            .ancestors()
+            .find_map(|ancestor| {
+                (ancestor.file_name() == Some(std::ffi::OsStr::new("build")))
+                    .then(|| ancestor.parent())
+                    .flatten()
+            });
+        return profile_dir
             .map(Path::to_path_buf)
-            .ok_or_else(|| invalid_input("OUT_DIR has no profile directory"));
+            .ok_or_else(|| invalid_input("OUT_DIR does not have Cargo's build directory layout"));
     }
 
     let mut components = Path::new(build_type).components();
@@ -260,7 +263,7 @@ mod tests {
             "custom/aarch64-unknown-linux-gnu/production",
         ] {
             let expected = root.0.join(profile);
-            let out_dir = expected.join("build/package-123/out");
+            let out_dir = expected.join("build/package-123/hash-456/out");
             assert_eq!(
                 output_directory(&root.0, Some(&out_dir), None, "ignored").unwrap(),
                 expected
