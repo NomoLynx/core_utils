@@ -19,6 +19,7 @@ pub mod indexed_store;
 pub mod datetime;
 pub mod random;
 pub mod ansi;
+pub mod copy_to_output;
 
 pub mod traits {
     pub mod generate_code;
