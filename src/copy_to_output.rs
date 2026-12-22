@@ -31,6 +31,63 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+/// Copy a file to the default output folder, preserving its path relative to `src`.
+///
+/// Accepts an absolute path or a path relative to `CARGO_MANIFEST_DIR` (the
+/// current directory outside Cargo). For example, `src/ansi.md` is copied to
+/// `target/debug/ansi.md`, and `src/docs/guide.md` to
+/// `target/debug/docs/guide.md` in a normal debug build. The project's `src`
+/// folder and source file are canonicalized before computing the relative path.
+///
+/// Cargo's `OUT_DIR` determines the output folder when available. Otherwise,
+/// uses `CARGO_TARGET_DIR/PROFILE`, defaulting to `target/debug` under the
+/// project folder when those variables are absent. Like [`copy_to_output`],
+/// this fallback does not discover Cargo configuration files or workspace roots.
+///
+/// Creates missing destination folders and overwrites existing files. Rejects
+/// directories, source symbolic links, and files outside the project's `src` folder.
+/// The existing copy safety checks apply. The calling build script should emit
+/// `cargo:rerun-if-changed` for the source file.
+///
+/// ```no_run
+/// # fn main() -> std::io::Result<()> {
+/// color::copy_to_output::copy_to_output_relative("src/ansi.md")?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn copy_to_output_relative<P: AsRef<Path>>(path: P) -> io::Result<()> {
+    let manifest_dir = project_directory()?;
+    let out_dir = env::var_os("OUT_DIR").map(PathBuf::from);
+    let target_dir = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "debug".to_owned());
+    let output = output_directory(
+        &manifest_dir,
+        out_dir.as_deref(),
+        target_dir.as_deref(),
+        &profile,
+    )?;
+    copy_relative_into(&manifest_dir, path.as_ref(), &output)
+}
+
+fn copy_relative_into(project: &Path, path: &Path, output: &Path) -> io::Result<()> {
+    let project = fs::canonicalize(project)?;
+    let source = project.join(path);
+    if !fs::symlink_metadata(&source)?.file_type().is_file() {
+        return Err(invalid_input(
+            "source must be a regular file, not a symbolic link",
+        ));
+    }
+    let source = fs::canonicalize(source)?;
+    let source_root = fs::canonicalize(project.join("src"))?;
+    let relative = source
+        .strip_prefix(&source_root)
+        .map_err(|_| invalid_input("source file must be inside the project's src folder"))?;
+    let parent = relative
+        .parent()
+        .ok_or_else(|| invalid_input("source must have a src-relative file path"))?;
+    copy_into(&source, &output.join(parent))
+}
+
 /// Copy a file or directory into the Cargo output directory.
 ///
 /// `build_type` is a profile directory such as `"debug"` or `"release"`.
@@ -151,13 +208,11 @@ fn output_directory(
                 "OUT_DIR does not have Cargo's build directory layout",
             ));
         }
-        let profile_dir = out_dir
-            .ancestors()
-            .find_map(|ancestor| {
-                (ancestor.file_name() == Some(std::ffi::OsStr::new("build")))
-                    .then(|| ancestor.parent())
-                    .flatten()
-            });
+        let profile_dir = out_dir.ancestors().find_map(|ancestor| {
+            (ancestor.file_name() == Some(std::ffi::OsStr::new("build")))
+                .then(|| ancestor.parent())
+                .flatten()
+        });
         return profile_dir
             .map(Path::to_path_buf)
             .ok_or_else(|| invalid_input("OUT_DIR does not have Cargo's build directory layout"));
@@ -235,9 +290,9 @@ mod tests {
             static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
             loop {
                 let path = env::temp_dir().join(format!(
-                "color-copy-to-output-{}-{}",
-                std::process::id(),
-                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+                    "color-copy-to-output-{}-{}",
+                    std::process::id(),
+                    NEXT_ID.fetch_add(1, Ordering::Relaxed)
                 ));
                 match fs::create_dir(&path) {
                     Ok(()) => return Self(path),
