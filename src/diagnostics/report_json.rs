@@ -3,6 +3,10 @@ use super::compiler_reporting::{
     EventContext, EventRecord, ImplementationSite, MetricValue, Outcome,
     Severity as CompilerSeverity, SourceLocation,
 };
+use super::{
+    details_object, BuildReport, Event, EventKind, ImplementationLocation, Message,
+    ReportingFailure, Severity, Source, SourcePosition, SourceSpan,
+};
 use parser_json::{parse_json_value, write_json, write_json_pretty, Object, Value};
 use std::{collections::BTreeMap, error::Error, fmt, io, path::PathBuf};
 
@@ -343,12 +347,164 @@ impl ReportValue for CompilerEvent {
 typed_json!(EventRecord, write_json);
 typed_json!(CompilationSummary, write_json_pretty);
 
+string_enum!(Severity {
+    Debug => "debug",
+    Info => "info",
+    Warning => "warning",
+    Error => "error",
+});
+
+const EVENT_KINDS: [(EventKind, &str); 10] = [
+    (EventKind::BuildStarted, "build_started"),
+    (EventKind::BuildFinished, "build_finished"),
+    (EventKind::PassStarted, "pass_started"),
+    (EventKind::PassFinished, "pass_finished"),
+    (EventKind::Message, "message"),
+    (EventKind::Diagnostic, "diagnostic"),
+    (EventKind::Transformation, "transformation"),
+    (EventKind::Layout, "layout"),
+    (EventKind::Artifact, "artifact"),
+    (EventKind::Unknown, "unknown"),
+];
+
+impl ReportValue for EventKind {
+    fn encode(&self) -> io::Result<Value> {
+        EVENT_KINDS.iter().find(|(kind, _)| kind == self)
+            .map(|(_, name)| Value::from(*name))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unmapped build event kind"))
+    }
+
+    fn decode(value: &Value) -> Decode<Self> {
+        let name = value.as_str().ok_or_else(|| expected("a string"))?;
+        Ok(EVENT_KINDS.iter().find(|(_, token)| *token == name)
+            .map_or(Self::Unknown, |(kind, _)| *kind))
+    }
+}
+
+record!(SourcePosition { offset, line, column });
+record!(SourceSpan { source_id, start, end });
+record!(ImplementationLocation { file, line, column });
+record!(Message { severity, message, implementation });
+record!(ReportingFailure { operation, message });
+
+impl ReportValue for Source {
+    fn encode(&self) -> io::Result<Value> {
+        let mut fields = vec![
+            ("id", self.id.encode()?),
+            ("name", self.name.encode()?),
+            ("generated_from", self.generated_from.encode()?),
+        ];
+        if let Some(content) = &self.content {
+            fields.push(("content", content.encode()?));
+        }
+        Ok(object(fields))
+    }
+
+    fn decode(value: &Value) -> Decode<Self> {
+        let fields = Fields::new(value)?;
+        Ok(Self {
+            id: fields.get("id")?,
+            name: fields.get("name")?,
+            generated_from: fields.get("generated_from")?,
+            content: fields.get("content")?,
+        })
+    }
+}
+
+fn decode_details(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => details_object(object.iter().map(|(key, value)| (key, decode_details(value)))),
+        Value::Array(array) => Value::Array(array.iter().map(decode_details).collect()),
+        value => value.clone(),
+    }
+}
+
+impl ReportValue for Event {
+    fn encode(&self) -> io::Result<Value> {
+        let mut fields = vec![
+            ("schema_version", self.schema_version.encode()?),
+            ("build_id", self.build_id.encode()?),
+            ("sequence", self.sequence.encode()?),
+            ("parent", self.parent.encode()?),
+            ("component", self.component.encode()?),
+            ("phase", self.phase.encode()?),
+            ("kind", self.kind.encode()?),
+            ("severity", self.severity.encode()?),
+            ("code", self.code.encode()?),
+            ("message", self.message.encode()?),
+            ("source", self.source.encode()?),
+            ("implementation", self.implementation.encode()?),
+            ("details", self.details.clone()),
+        ];
+        if !self.context.is_empty() {
+            fields.push(("context", self.context.encode()?));
+        }
+        Ok(object(fields))
+    }
+
+    fn decode(value: &Value) -> Decode<Self> {
+        let fields = Fields::new(value)?;
+        let details = fields.lookup("details")?
+            .ok_or_else(|| ReportDecodeError("field \"details\": missing required field".into()))?;
+        let context = fields.lookup("context")?.map(Vec::decode).transpose()
+            .map_err(|error| error.at("field \"context\""))?.unwrap_or_default();
+        Ok(Self {
+            schema_version: fields.get("schema_version")?,
+            build_id: fields.get("build_id")?,
+            sequence: fields.get("sequence")?,
+            parent: fields.get("parent")?,
+            component: fields.get("component")?,
+            phase: fields.get("phase")?,
+            kind: fields.get("kind")?,
+            severity: fields.get("severity")?,
+            code: fields.get("code")?,
+            message: fields.get("message")?,
+            source: fields.get("source")?,
+            implementation: fields.get("implementation")?,
+            details: decode_details(details),
+            context,
+        })
+    }
+}
+
+impl ReportValue for BuildReport {
+    fn encode(&self) -> io::Result<Value> {
+        Ok(object([
+            ("schema_version", self.schema_version.encode()?),
+            ("build_id", self.build_id.encode()?),
+            ("succeeded", self.succeeded.encode()?),
+            ("sources", self.sources.encode()?),
+            ("events", self.events.encode()?),
+            ("reporting_failures", self.reporting_failures.encode()?),
+        ]))
+    }
+
+    fn decode(value: &Value) -> Decode<Self> {
+        let fields = Fields::new(value)?;
+        Ok(Self {
+            schema_version: fields.get("schema_version")?,
+            build_id: fields.get("build_id")?,
+            succeeded: fields.get("succeeded")?,
+            sources: fields.get("sources")?,
+            events: fields.get("events")?,
+            reporting_failures: fields.get("reporting_failures")?,
+            redactions: Vec::new(),
+        })
+    }
+}
+
+typed_json!(Event, write_json);
+typed_json!(BuildReport, write_json_pretty);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::{ExportOptions, JsonlSink};
 
     const COMPILER_EVENTS: &str = include_str!("../../tests/fixtures/diagnostics/compiler-v1.events.jsonl");
     const COMPILER_SUMMARY: &str = include_str!("../../tests/fixtures/diagnostics/compiler-v1.summary.json");
+    const BUILD_EVENTS: &str = include_str!("../../tests/fixtures/diagnostics/build-v1.events.jsonl");
+    const BUILD_SUMMARY: &str = include_str!("../../tests/fixtures/diagnostics/build-v1.summary.json");
 
     #[test]
     fn compiler_reports_preserve_the_original_v1_shape() {
@@ -365,6 +521,33 @@ mod tests {
         let mut pretty = Vec::new();
         summary.write_json(&mut pretty).unwrap();
         assert_eq!(COMPILER_SUMMARY.replace("\r\n", "\n").trim_end().as_bytes(), pretty);
+    }
+
+    #[test]
+    fn build_reports_round_trip_to_the_original_v1_writers() {
+        let mut report = BuildReport::from_json(BUILD_SUMMARY).unwrap();
+        report.events = BUILD_EVENTS.lines().map(|line| Event::from_json(line).unwrap()).collect();
+        let address = report.events[0].details.get("address").and_then(Value::get_number);
+        assert_eq!(address.map(String::as_str), Some("18446744073709551615"));
+
+        let mut events = Vec::new();
+        report.write_events(&mut JsonlSink::new(&mut events), ExportOptions::default()).unwrap();
+        assert_eq!(events, BUILD_EVENTS.replace("\r\n", "\n").as_bytes());
+        let mut summary = Vec::new();
+        report.write_summary(&mut summary, ExportOptions::default()).unwrap();
+        assert_eq!(summary, BUILD_SUMMARY.replace("\r\n", "\n").as_bytes());
+    }
+
+    #[test]
+    fn build_events_keep_the_default_context_and_unknown_tag_behavior() {
+        let first = BUILD_EVENTS.lines().next().unwrap();
+        let newer = first.replace(r#""kind":"layout""#, r#""kind":"future_event","extra_field":true"#);
+        let event = Event::from_json(&newer).unwrap();
+        assert_eq!(event.kind, EventKind::Unknown);
+        assert!(event.context.is_empty());
+
+        let invalid = first.replace(r#""kind":"layout""#, r#""kind":"layout","context":null"#);
+        assert!(Event::from_json(&invalid).unwrap_err().to_string().contains("context"));
     }
 
     #[test]

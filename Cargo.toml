@@ -8,5 +8,3 @@ log = "*"
 log4rs = "*"
 rust_macro = { path = "../rust_macro" }
 parser_json = { path = "../parser_lib/json_core" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"

@@ -12,8 +12,7 @@ pub use compiler_reporting::{
     SourceLocation,
 };
 
-use serde::{Deserialize, Serialize};
-pub use serde_json::{json, Value};
+pub use parser_json::Value;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,11 +24,11 @@ static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
 
 /// Construct an object of structured event details.
 pub fn details_object<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
-    Value::Object(entries.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
+    let entries: std::collections::BTreeMap<_, _> = entries.into_iter().collect();
+    Value::Object(parser_json::Object::from_entries(entries))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Debug,
     Info,
@@ -37,8 +36,7 @@ pub enum Severity {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     BuildStarted,
     BuildFinished,
@@ -49,48 +47,46 @@ pub enum EventKind {
     Transformation,
     Layout,
     Artifact,
-    #[serde(other)]
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourcePosition {
     pub offset: usize,
     pub line: usize,
     pub column: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSpan {
     pub source_id: u64,
     pub start: SourcePosition,
     pub end: SourcePosition,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationLocation {
     pub file: String,
     pub line: u32,
     pub column: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Source {
     pub id: u64,
     pub name: String,
     pub generated_from: Option<SourceSpan>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Message {
     pub severity: Severity,
     pub message: String,
     pub implementation: ImplementationLocation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Event {
     pub schema_version: u32,
     pub build_id: String,
@@ -105,17 +101,16 @@ pub struct Event {
     pub source: Option<SourceSpan>,
     pub implementation: Option<ImplementationLocation>,
     pub details: Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<Message>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ReportingFailure {
     pub operation: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct BuildReport {
     pub schema_version: u32,
     pub build_id: String,
@@ -123,7 +118,6 @@ pub struct BuildReport {
     pub sources: Vec<Source>,
     pub events: Vec<Event>,
     pub reporting_failures: Vec<ReportingFailure>,
-    #[serde(skip)]
     redactions: Vec<String>,
 }
 
@@ -150,7 +144,7 @@ impl<W: Write> JsonlSink<W> {
 
 impl<W: Write> EventSink for JsonlSink<W> {
     fn emit(&mut self, event: &Event) -> io::Result<()> {
-        serde_json::to_writer(&mut self.writer, event)?;
+        event.write_json(&mut self.writer)?;
         self.writer.write_all(b"\n")
     }
 
@@ -170,7 +164,7 @@ impl BuildReport {
     pub fn write_summary(&self, mut writer: impl Write, options: ExportOptions) -> io::Result<()> {
         let mut report = self.export(options);
         report.events.clear();
-        serde_json::to_writer_pretty(&mut writer, &report)?;
+        report.write_json(&mut writer)?;
         writer.write_all(b"\n")?;
         writer.flush()
     }
@@ -262,7 +256,7 @@ fn omit_source_text(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(omit_source_text),
         Value::Object(values) => {
             values.retain(|key, _| key != "source_text" && key != "source_excerpt" && !key.ends_with("_source_text"));
-            values.values_mut().for_each(omit_source_text);
+            values.iter_mut().for_each(|(_, value)| omit_source_text(value));
         }
         _ => {}
     }
@@ -406,7 +400,10 @@ impl BuildContext {
             EventKind::PassFinished,
             Some(start),
             "pass finished",
-            serde_json::json!({ "succeeded": result.is_ok(), "elapsed_ns": clock.elapsed().as_nanos().to_string() }),
+            details_object([
+                ("succeeded", result.is_ok().into()),
+                ("elapsed_ns", clock.elapsed().as_nanos().to_string().into()),
+            ]),
         );
         result
     }
@@ -448,7 +445,7 @@ impl BuildContext {
             message: error.to_string(),
         });
         if let Some(event) = state.report.events.iter_mut().rev().find(|event| event.kind == EventKind::BuildFinished) {
-            event.details = json!({ "succeeded": false });
+            event.details = details_object([("succeeded", false.into())]);
         }
     }
 
@@ -466,7 +463,8 @@ impl BuildContext {
             self.push(message_event(message));
         }
         let succeeded = self.state.lock().expect("build report lock poisoned").report.succeeded;
-        self.event("build", "build", EventKind::BuildFinished, None, "build finished", serde_json::json!({ "succeeded": succeeded }));
+        self.event("build", "build", EventKind::BuildFinished, None, "build finished",
+            details_object([("succeeded", succeeded.into())]));
     }
 
     pub fn report(&self, include_source_text: bool) -> BuildReport {
@@ -589,18 +587,26 @@ mod tests {
             crate::debug::output_str("outer");
         });
         assert!(current_context().is_none());
-        outer.event("asm", "expand", EventKind::Transformation, None, "expansion", json!({
-            "before_source_text": "private instruction text",
-            "after_opcodes": ["addi"],
-        }));
+        outer.event("asm", "expand", EventKind::Transformation, None, "expansion", details_object([
+            ("before_source_text", "private instruction text".into()),
+            ("after_opcodes", vec!["addi"].into()),
+            ("nested", vec![details_object([
+                ("output_path", "C:\\private\\test.elf".into()),
+                ("source_excerpt", "private excerpt".into()),
+            ])].into()),
+        ]));
         assert_eq!(inner.report(false).events.len(), 1);
         let report = outer.report(true);
         assert_eq!(report.events.len(), 3);
         assert_eq!(outer.source_span(source, 0, 6).unwrap().end.column, 7);
-        let exported = serde_json::to_string(&report.export(ExportOptions::default())).unwrap();
+        let mut jsonl = Vec::new();
+        report.write_events(&mut JsonlSink::new(&mut jsonl), ExportOptions::default()).unwrap();
+        let exported = String::from_utf8(jsonl).unwrap();
         assert!(!exported.contains("private"));
         assert!(!exported.contains("secret source"));
         assert!(!exported.contains("private instruction text"));
+        assert!(exported.contains("[path omitted]"));
+        assert!(!exported.contains("source_excerpt"));
         assert!(report.export(ExportOptions { include_paths: true, include_source_text: true }).sources[0].content.is_some());
     }
 
