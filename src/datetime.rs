@@ -85,6 +85,52 @@ impl DateTime {
 
         output
     }
+
+    pub fn ticks(&self) -> i64 {
+        const TICKS_PER_MILLISECOND: i64 = 10_000;
+        const TICKS_PER_SECOND: i64 = 10_000_000;
+        const TICKS_PER_MINUTE: i64 = 600_000_000;
+        const TICKS_PER_HOUR: i64 = 36_000_000_000;
+        const TICKS_PER_DAY: i64 = 864_000_000_000;
+
+        let days = Self::days_since_year_1(
+            self.year,
+            self.month,
+            self.day,
+        );
+
+        days * TICKS_PER_DAY
+            + self.hour as i64 * TICKS_PER_HOUR
+            + self.minute as i64 * TICKS_PER_MINUTE
+            + self.second as i64 * TICKS_PER_SECOND
+            + self.millisecond as i64 * TICKS_PER_MILLISECOND
+    }
+
+    fn days_since_year_1(year: i32, month: u8, day: u8) -> i64 {
+        let y = year as i64 - 1;
+
+        let days_before_year =
+            365 * y + y / 4 - y / 100 + y / 400;
+
+        let days_before_month = [
+            0, 31, 59, 90, 120, 151,
+            181, 212, 243, 273, 304, 334,
+        ];
+
+        let mut days = days_before_year
+            + days_before_month[(month - 1) as usize] as i64
+            + day as i64 - 1;
+
+        // Leap year adjustment.
+        if month > 2 && (
+            year % 400 == 0 ||
+            (year % 4 == 0 && year % 100 != 0)
+        ) {
+            days += 1;
+        }
+
+        days
+    }
 }
 
 impl fmt::Display for DateTime {
