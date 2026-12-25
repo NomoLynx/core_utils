@@ -223,6 +223,23 @@ pub fn write_to_file_from_pathbuff(path: &PathBuf, content: &str) -> std::io::Re
     write_to_file(&path.to_string_lossy(), content)
 }
 
+pub fn write_binary_to_file(file_path: &str, content: &[u8]) -> std::io::Result<()> {
+    let path = Path::new(file_path);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut file = File::create(path)?;
+    file.write_all(content)?;
+    Ok(())
+}
+
+/// Writes the given content to the specified file.
+/// Creates the parent directories if they do not exist.
+/// Returns a `std::io::Result<()>` indicating success or failure.
 pub fn write_to_file(file_name: &str, content: &str) -> std::io::Result<()> {
     let file_path = Path::new(file_name);
 
@@ -237,6 +254,9 @@ pub fn write_to_file(file_name: &str, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Writes the given content to the specified file if the file name option is `Some`.
+/// Does nothing if the file name option is `None`.
+/// Returns a `std::io::Result<()>` indicating success or failure.
 pub fn write_to_file_option(
     file_name_option: Option<&String>,
     content: &str,
