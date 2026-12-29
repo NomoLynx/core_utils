@@ -1,5 +1,52 @@
 use crate::core_utils_error::CoreUtilsError;
 
+/// Aligns an unsigned value up to a power-of-two alignment.
+///
+/// Returns `None` when the alignment is zero or not a power of two, or when
+/// the aligned value would overflow `u64`.
+pub fn align_up(value: u64, alignment: u64) -> Option<u64> {
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return None;
+    }
+    value.checked_add(alignment - 1)
+        .map(|value| value & !(alignment - 1))
+}
+
+/// Aligns a `usize` value up to a power-of-two alignment.
+pub fn align_up_usize(value: usize, alignment: usize) -> Option<usize> {
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return None;
+    }
+    value.checked_add(alignment - 1)
+        .map(|value| value & !(alignment - 1))
+}
+
+/// Aligns a signed value up to a positive power-of-two alignment.
+pub fn align_up_i32(value: i32, alignment: i32) -> Option<i32> {
+    if alignment <= 1 {
+        return if alignment == 1 { Some(value) } else { None };
+    }
+    if alignment & (alignment - 1) != 0 {
+        return None;
+    }
+    i64::from(value)
+        .checked_add(i64::from(alignment - 1))
+        .and_then(|value| i32::try_from((value / i64::from(alignment)) * i64::from(alignment)).ok())
+}
+
+/// Aligns a byte range `[address, address + size)` to a power-of-two boundary.
+///
+/// The result is `(aligned_base, aligned_end)` where the end is exclusive.
+pub fn align_range(address: u64, size: u64, alignment: u64) -> Option<(u64, u64)> {
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return None;
+    }
+    let end = address.checked_add(size)?;
+    let aligned_base = address & !(alignment - 1);
+    let aligned_end = align_up(end, alignment)?;
+    Some((aligned_base, aligned_end))
+}
+
 pub fn sign<T: PartialOrd + From<i8>>(x: T) -> T {
     if x < T::from(0) {
         T::from(-1)
@@ -291,6 +338,24 @@ fn add_grouping(int_part: &str, grouping_size: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligns_unsigned_values() {
+        assert_eq!(align_up(0, 16), Some(0));
+        assert_eq!(align_up(1, 16), Some(16));
+        assert_eq!(align_up(16, 16), Some(16));
+        assert_eq!(align_up(17, 16), Some(32));
+        assert_eq!(align_up(1, 0), None);
+        assert_eq!(align_up(1, 3), None);
+        assert_eq!(align_up(u64::MAX - 1, 16), None);
+    }
+
+    #[test]
+    fn aligns_ranges() {
+        assert_eq!(align_range(0x1001, 1, 0x1000), Some((0x1000, 0x2000)));
+        assert_eq!(align_range(0x2000, 0, 0x1000), Some((0x2000, 0x2000)));
+        assert_eq!(align_range(0xffff_ffff_ffff_f000, 0x1001, 0x1000), None);
+    }
 
     #[test]
     fn parses_floats() {
