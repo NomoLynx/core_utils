@@ -278,6 +278,26 @@ pub fn strip_utf8_bom(input: &str) -> &str {
     input.strip_prefix('\u{feff}').unwrap_or(input)
 }
 
+/// Creates an indentation prefix for a depth, using `spaces_per_level` spaces.
+pub fn indent_prefix(level: usize, spaces_per_level: usize) -> String {
+    " ".repeat(level.saturating_mul(spaces_per_level))
+}
+
+/// Indents every line of `text` with the given indentation string.
+/// Trailing newline characters are preserved.
+pub fn indent_text(text: &str, indentation: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+
+    let mut output = String::with_capacity(text.len() + indentation.len());
+    for line in text.split_inclusive('\n') {
+        output.push_str(indentation);
+        output.push_str(line);
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +344,12 @@ mod tests {
     fn strips_utf8_bom() {
         assert_eq!(strip_utf8_bom("\u{feff}hello"), "hello");
         assert_eq!(strip_utf8_bom("hello"), "hello");
+    }
+
+    #[test]
+    fn creates_indentation() {
+        assert_eq!(indent_prefix(3, 2), "      ");
+        assert_eq!(indent_text("a\nb\n", "  "), "  a\n  b\n");
+        assert_eq!(indent_text("", "  "), "");
     }
 }

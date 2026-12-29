@@ -1123,7 +1123,7 @@ impl<L: Language, N: Analysis<L>> EGraph<L, N> {
     /// pathological cyclic proofs cannot loop forever.
     fn write_explanation(&self, a: Id, b: Id, depth: usize, out: &mut String) -> Option<()> {
         let path = self.explain(a, b)?;
-        let pad = " ".repeat(depth);
+        let pad = crate::string::indent_prefix(depth, 1);
         let term_of = |id: &Id| {
             self.term_snapshot
                 .get(id)
