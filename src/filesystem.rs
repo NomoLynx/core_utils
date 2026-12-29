@@ -244,15 +244,19 @@ pub fn read_lines_except_comment(filename: &str) -> Vec<String> {
 /// Determines whether the output file needs to be regenerated based on the modification times of the input and output files.
 /// Returns `true` if the output file does not exist or if the input file has been modified more recently than the output file.
 pub fn needs_generation(input: &Path, output: &Path) -> bool {
+    needs_generation_result(input, output).unwrap_or(true)
+}
+
+/// Fallible form of [`needs_generation`]. Missing output or input metadata
+/// errors are reported explicitly instead of being silently converted to panic.
+pub fn needs_generation_result(input: &Path, output: &Path) -> io::Result<bool> {
     if !output.exists() {
-        return true;
+        return Ok(true);
     }
 
-    let input_time = fs::metadata(input).unwrap().modified().unwrap();
-
-    let output_time = fs::metadata(output).unwrap().modified().unwrap();
-
-    input_time > output_time
+    let input_time = fs::metadata(input)?.modified()?;
+    let output_time = fs::metadata(output)?.modified()?;
+    Ok(input_time > output_time)
 }
 
 pub fn write_to_file_from_pathbuff(path: &PathBuf, content: &str) -> std::io::Result<()> {
@@ -492,6 +496,26 @@ pub fn bytes_to_terabytes(bytes: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_freshness_checks_missing_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "core_utils_generation_{}",
+            std::process::id()
+        ));
+        let input = root.join("input.txt");
+        let output = root.join("output.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&input, "source").unwrap();
+
+        assert_eq!(needs_generation_result(&input, &output).unwrap(), true);
+        fs::write(&output, "generated").unwrap();
+        assert!(needs_generation_result(&input, &output).is_ok());
+
+        let missing_input = root.join("missing.txt");
+        assert!(needs_generation_result(&missing_input, &output).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn reads_text_file() {
