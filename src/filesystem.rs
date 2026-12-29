@@ -224,10 +224,12 @@ where
 }
 
 pub fn read_file_content<P: AsRef<Path>>(file_path: P) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(file_path)?;
-    let mut contents = String::new();
-    std::io::Read::read_to_string(&mut file, &mut contents)?;
-    Ok(contents)
+    read_text_file(file_path)
+}
+
+/// Reads a UTF-8 text file using a consistent fallible interface.
+pub fn read_text_file<P: AsRef<Path>>(file_path: P) -> std::io::Result<String> {
+    fs::read_to_string(file_path)
 }
 
 pub fn read_lines_except_comment(filename: &str) -> Vec<String> {
@@ -490,6 +492,15 @@ pub fn bytes_to_terabytes(bytes: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_text_file() {
+        let path = std::env::temp_dir().join(format!("core_utils_read_text_{}.txt", std::process::id()));
+        fs::write(&path, "hello\n").unwrap();
+        assert_eq!(read_text_file(&path).unwrap(), "hello\n");
+        assert!(read_text_file(path.with_extension("missing")).is_err());
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn normalizes_source_paths() {
