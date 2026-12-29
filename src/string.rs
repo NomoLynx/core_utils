@@ -243,6 +243,41 @@ pub fn unquote_all(mut input: &str) -> &str {
     }
 }
 
+/// Replaces CRLF, LF, and standalone CR line endings with `replacement`.
+pub fn replace_line_endings(input: &str, replacement: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                output.push_str(replacement);
+            }
+            '\n' => output.push_str(replacement),
+            _ => output.push(ch),
+        }
+    }
+    output
+}
+
+/// Normalizes CRLF and standalone CR line endings to LF.
+pub fn normalize_line_endings(input: &str) -> String {
+    replace_line_endings(input, "\n")
+}
+
+/// Removes trailing CR and LF characters from a line.
+pub fn trim_line_endings(input: &str) -> &str {
+    input.trim_end_matches(['\r', '\n'])
+}
+
+/// Removes a leading UTF-8 BOM character, if present.
+pub fn strip_utf8_bom(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +311,18 @@ mod tests {
             }),
             Some("matched")
         );
+    }
+
+    #[test]
+    fn replaces_and_normalizes_line_endings() {
+        assert_eq!(replace_line_endings("a\r\nb\rc\n", "#"), "a#b#c#");
+        assert_eq!(normalize_line_endings("a\r\nb\rc"), "a\nb\nc");
+        assert_eq!(trim_line_endings("text\r\n"), "text");
+    }
+
+    #[test]
+    fn strips_utf8_bom() {
+        assert_eq!(strip_utf8_bom("\u{feff}hello"), "hello");
+        assert_eq!(strip_utf8_bom("hello"), "hello");
     }
 }
