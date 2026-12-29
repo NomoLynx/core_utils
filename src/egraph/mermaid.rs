@@ -126,7 +126,9 @@ fn enumerate_terms<L: Language, N: Analysis<L>>(
     for node in nodes {
         let children = node.children();
         if children.is_empty() {
-            push_unique(&mut results, node.display(&[]), max_terms);
+            if results.len() < max_terms {
+                crate::vec::push_unique(&mut results, node.display(&[]));
+            }
             if results.len() >= max_terms {
                 break;
             }
@@ -138,7 +140,9 @@ fn enumerate_terms<L: Language, N: Analysis<L>>(
                 .iter()
                 .map(|&c| format!("c{}", egraph.canonical_id(c).0))
                 .collect();
-            push_unique(&mut results, node.display(&placeholder), max_terms);
+            if results.len() < max_terms {
+                crate::vec::push_unique(&mut results, node.display(&placeholder));
+            }
             if results.len() >= max_terms {
                 break;
             }
@@ -154,7 +158,9 @@ fn enumerate_terms<L: Language, N: Analysis<L>>(
             continue;
         }
         for combo in cartesian(&child_forms) {
-            push_unique(&mut results, node.display(&combo), max_terms);
+            if results.len() < max_terms {
+                crate::vec::push_unique(&mut results, node.display(&combo));
+            }
             if results.len() >= max_terms {
                 break;
             }
@@ -166,12 +172,6 @@ fn enumerate_terms<L: Language, N: Analysis<L>>(
     results
 }
 
-/// Push `value` into `out` if absent and capacity remains.
-fn push_unique(out: &mut Vec<String>, value: String, max_terms: usize) {
-    if out.len() < max_terms && !out.contains(&value) {
-        out.push(value);
-    }
-}
 
 /// Cartesian product of a list of string-choice lists.
 fn cartesian(lists: &[Vec<String>]) -> Vec<Vec<String>> {
