@@ -20,6 +20,7 @@ pub mod datetime;
 pub mod random;
 pub mod ansi;
 pub mod copy_to_output;
+pub mod source_location;
 pub mod hex;
 
 pub mod traits {
