@@ -6,6 +6,40 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Normalizes a source path to `/` separators and removes a leading `./`.
+pub fn normalize_source_path(source: &str) -> String {
+    let normalized = source.trim().replace('\\', "/");
+    let mut collapsed = String::with_capacity(normalized.len());
+    let mut previous_was_slash = false;
+    for ch in normalized.chars() {
+        if ch == '/' {
+            if previous_was_slash {
+                continue;
+            }
+            previous_was_slash = true;
+        } else {
+            previous_was_slash = false;
+        }
+        collapsed.push(ch);
+    }
+    let normalized = collapsed;
+    normalized
+        .strip_prefix("./")
+        .unwrap_or(&normalized)
+        .to_string()
+}
+
+/// Creates a file's parent directory, if it has a non-empty parent.
+pub fn ensure_parent_dir<P: AsRef<Path>>(file_path: P) -> io::Result<()> {
+    let file_path = file_path.as_ref();
+    if let Some(parent) = file_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
 /// Converts a file path to a file URI format.
 pub fn to_file_uri(path: &str) -> String {
     let p = std::path::Path::new(path)
@@ -225,13 +259,7 @@ pub fn write_to_file_from_pathbuff(path: &PathBuf, content: &str) -> std::io::Re
 
 pub fn write_binary_to_file(file_path: &str, content: &[u8]) -> std::io::Result<()> {
     let path = Path::new(file_path);
-
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
+    ensure_parent_dir(path)?;
     let mut file = File::create(path)?;
     file.write_all(content)?;
     Ok(())
@@ -242,13 +270,7 @@ pub fn write_binary_to_file(file_path: &str, content: &[u8]) -> std::io::Result<
 /// Returns a `std::io::Result<()>` indicating success or failure.
 pub fn write_to_file(file_name: &str, content: &str) -> std::io::Result<()> {
     let file_path = Path::new(file_name);
-
-    if let Some(parent) = file_path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
+    ensure_parent_dir(file_path)?;
     let mut file = File::create(file_path)?;
     file.write_all(content.as_bytes())?;
     Ok(())
@@ -277,13 +299,7 @@ pub fn append_to_file_from_pathbuff(path: &PathBuf, content: &str) -> std::io::R
 
 pub fn append_to_file(file_name: &str, content: &str) -> std::io::Result<()> {
     let file_path = Path::new(file_name);
-
-    if let Some(parent) = file_path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
+    ensure_parent_dir(file_path)?;
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
@@ -469,4 +485,28 @@ pub fn bytes_to_gigabytes(bytes: u64) -> f64 {
 
 pub fn bytes_to_terabytes(bytes: u64) -> f64 {
     (bytes as f64) / (1024.0 * 1024.0 * 1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_source_paths() {
+        assert_eq!(normalize_source_path(".\\src\\main.rs"), "src/main.rs");
+        assert_eq!(normalize_source_path("./src/main.rs"), "src/main.rs");
+        assert_eq!(normalize_source_path("  src\\\\main.rs  "), "src/main.rs");
+    }
+
+    #[test]
+    fn ensures_parent_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "core_utils_ensure_parent_{}",
+            std::process::id()
+        ));
+        let nested = root.join("a").join("b").join("file.txt");
+        ensure_parent_dir(&nested).unwrap();
+        assert!(nested.parent().unwrap().is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
 }
