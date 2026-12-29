@@ -187,7 +187,53 @@ pub fn capitalize_first_identifier(s: &str) -> String {
 
 /// Removes leading and trailing double quotes from a string, after trimming whitespace.
 pub fn remove_prefix_suffix_double_quote(s: &str) -> String {
-    s.trim()
-     .trim_matches('"')
-     .to_string()
+    unquote(s).to_string()
+}
+
+/// Removes exactly one matching pair of outer single or double quotes.
+///
+/// Unmatched quotes, whitespace, and inner content are left unchanged.
+/// Accepts a string slice (or a borrowed `String`) without allocating.
+///
+/// ```
+/// use nn::unquote::unquote;
+///
+/// assert_eq!(unquote("\"hello\""), "hello");
+/// assert_eq!(unquote("'hello'"), "hello");
+/// assert_eq!(unquote("\"hello'"), "\"hello'");
+/// ```
+pub fn unquote(input: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = input
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    input
+}
+
+/// Removes all matching outer pairs of single or double quotes.
+///
+/// Stops when the ends are not a matching quote pair. Unpaired quotes,
+/// whitespace, and quotes within the remaining content are preserved.
+/// Like [`unquote`], this returns a borrowed slice without allocating.
+///
+/// ```
+/// use nn::unquote::unquote_all;
+///
+/// assert_eq!(unquote_all("\"\"\"hello\"\"\""), "hello");
+/// assert_eq!(unquote_all("\"'hello'\""), "hello");
+/// assert_eq!(unquote_all("\"\"hello\""), "\"hello");
+/// assert_eq!(unquote_all("\"hello'"), "\"hello'");
+/// ```
+pub fn unquote_all(mut input: &str) -> &str {
+    loop {
+        let inner = unquote(input);
+        if inner.len() == input.len() {
+            return input;
+        }
+        input = inner;
+    }
 }
