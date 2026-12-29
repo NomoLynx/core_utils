@@ -4,10 +4,15 @@
 /// Recognizes "y", "yes", "true" as true, and "n", "no", "false" as false.
 /// Any other value defaults to false.
 pub fn string_to_bool(str: &str) -> bool {
-    match str.to_lowercase().trim() {
-        "y" | "yes" | "true" => true,
-        "n" | "no" | "false" => false,
-        _ => false,
+    parse_bool(str).unwrap_or(false)
+}
+
+/// Parses common textual boolean values, returning `None` for unknown text.
+pub fn parse_bool(input: &str) -> Option<bool> {
+    match input.to_lowercase().trim() {
+        "y" | "yes" | "true" | "1" => Some(true),
+        "n" | "no" | "false" | "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -186,8 +191,8 @@ pub fn capitalize_first_identifier(s: &str) -> String {
 }
 
 /// Removes leading and trailing double quotes from a string, after trimming whitespace.
-pub fn remove_prefix_suffix_double_quote(s: &str) -> String {
-    unquote(s).to_string()
+pub fn remove_prefix_suffix_double_quote<S: AsRef<str>>(s: S) -> String {
+    unquote(s.as_ref().trim()).to_string()
 }
 
 /// Removes exactly one matching pair of outer single or double quotes.
@@ -235,5 +240,41 @@ pub fn unquote_all(mut input: &str) -> &str {
             return input;
         }
         input = inner;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_common_boolean_forms() {
+        assert!(string_to_bool(" YES "));
+        assert!(string_to_bool("1"));
+        assert!(!string_to_bool(" false "));
+        assert!(!string_to_bool("0"));
+        assert!(!string_to_bool("unknown"));
+        assert_eq!(parse_bool("true"), Some(true));
+        assert_eq!(parse_bool("0"), Some(false));
+        assert_eq!(parse_bool("unknown"), None);
+    }
+
+    #[test]
+    fn removes_matching_outer_quotes() {
+        assert_eq!(remove_prefix_suffix_double_quote("  \"hello\"  "), "hello");
+        assert_eq!(remove_prefix_suffix_double_quote("'hello'"), "hello");
+        assert_eq!(remove_prefix_suffix_double_quote("\"hello'"), "\"hello'");
+    }
+
+    #[test]
+    fn removes_normalized_enum_lookup_punctuation() {
+        assert_eq!(normalize_enum_lookup_key("A-B_C.d"), "abcd");
+        assert_eq!(
+            enum_from_normalized_lookup("Tree-Array", |key| match key {
+                "treearray" => Some("matched"),
+                _ => None,
+            }),
+            Some("matched")
+        );
     }
 }
