@@ -14,6 +14,7 @@ pub use compiler_reporting::{
 
 pub use parser_json::Value;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -192,6 +193,10 @@ impl BuildReport {
                 .map(|source| (source.name.clone(), format!("source:{}", source.id)))
                 .collect();
             names.extend(report.redactions.iter().map(|path| (path.clone(), "[path omitted]".to_string())));
+            // Expanded macro instructions register thousands of sources under one name, so
+            // redact each distinct name once.
+            let mut seen = HashSet::new();
+            names.retain(|(name, _)| seen.insert(name.clone()));
             names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
             let redact = |text: &str| {
                 let mut text = text.to_string();
@@ -359,7 +364,9 @@ impl BuildContext {
 
     pub fn source_span(&self, id: u64, start: usize, end: usize) -> io::Result<SourceSpan> {
         let state = self.state.lock().expect("build report lock poisoned");
-        let source = state.sources.iter().find(|source| source.source.id == id)
+        // register_source assigns ids sequentially from 1 and never removes sources.
+        let source = usize::try_from(id).ok()
+            .and_then(|id| state.sources.get(id.checked_sub(1)?))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown source identity"))?;
         if start > end || !source.text.is_char_boundary(start) || !source.text.is_char_boundary(end) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 source span"));
@@ -649,5 +656,29 @@ mod tests {
         assert_eq!((span.start.line, span.start.column, span.end.column), (2, 1, 2));
         assert!(context.source_span(id, 4, 5).is_err());
         assert!(context.source_span(id, 0, 99).is_err());
+    }
+
+    #[test]
+    fn source_ids_resolve_to_their_own_text() {
+        let context = BuildContext::new(false);
+        let first = context.register_source("first", "one\n", None);
+        let second = context.register_source("second", "two\nlines\n", None);
+        assert_eq!(context.source_span(first, 0, 3).unwrap().end.line, 1);
+        assert_eq!(context.source_span(second, 4, 9).unwrap().start.line, 2);
+        assert!(context.source_span(0, 0, 0).is_err());
+        assert!(context.source_span(second + 1, 0, 0).is_err());
+    }
+
+    #[test]
+    fn repeated_source_names_are_redacted_with_the_first_id() {
+        let context = BuildContext::new(false);
+        for _ in 0..3 {
+            context.register_source("<instruction>", "addi x0, x0, 0", None);
+        }
+        context.event("asm", "parse", EventKind::Message, None, "<instruction> failed", Value::Null);
+        let report = context.report(false).export(ExportOptions::default());
+        assert_eq!(report.events[0].message, "source:1 failed");
+        let names: Vec<_> = report.sources.iter().map(|source| source.name.as_str()).collect();
+        assert_eq!(names, ["source:1", "source:2", "source:3"]);
     }
 }
