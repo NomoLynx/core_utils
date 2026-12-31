@@ -201,7 +201,7 @@ pub fn remove_prefix_suffix_double_quote<S: AsRef<str>>(s: S) -> String {
 /// Accepts a string slice (or a borrowed `String`) without allocating.
 ///
 /// ```
-/// use nn::unquote::unquote;
+/// use core_utils::string::unquote;
 ///
 /// assert_eq!(unquote("\"hello\""), "hello");
 /// assert_eq!(unquote("'hello'"), "hello");
@@ -226,7 +226,7 @@ pub fn unquote(input: &str) -> &str {
 /// Like [`unquote`], this returns a borrowed slice without allocating.
 ///
 /// ```
-/// use nn::unquote::unquote_all;
+/// use core_utils::string::unquote_all;
 ///
 /// assert_eq!(unquote_all("\"\"\"hello\"\"\""), "hello");
 /// assert_eq!(unquote_all("\"'hello'\""), "hello");

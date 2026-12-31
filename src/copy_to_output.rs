@@ -51,7 +51,7 @@ use std::path::{Component, Path, PathBuf};
 ///
 /// ```no_run
 /// # fn main() -> std::io::Result<()> {
-/// color::copy_to_output::copy_to_output_relative("src/ansi.md")?;
+/// core_utils::copy_to_output::copy_to_output_relative("src/ansi.md")?;
 /// # Ok(())
 /// # }
 /// ```
@@ -155,7 +155,7 @@ where
 /// `cargo:rerun-if-changed` for each source.
 ///
 /// ```no_run
-/// use color::copy_to_output::copy_batch;
+/// use core_utils::copy_to_output::copy_batch;
 /// use std::collections::HashMap;
 ///
 /// # fn main() -> std::io::Result<()> {
